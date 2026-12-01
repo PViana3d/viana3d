@@ -760,7 +760,7 @@ function vReports(){
   const bars = (obj, fmt, color) => { const e = Object.entries(obj).sort((a, b) => b[1] - a[1]), mx = Math.max(1, ...e.map(x => x[1])); return e.length ? `<div class="hbars">${e.map(([k, v]) => `<div class="hb"><span>${esc(k)}</span><div class="track"><i style="width:${v / mx * 100}%;${color ? `background:${color(k)}` : ''}"></i></div><span class="v">${fmt(v)}</span></div>`).join('')}</div>` : '<div class="empty">Sem dados neste período.</div>'; };
   const pn = id => (S.printers.find(p => p.id === id) || {}).name || '—';
   const sn = id => { const sp = S.spools.find(x => x.id === id); return sp ? spoolLabel(sp) : '—'; };
-  return `<div class="head"><div><div class="eyebrow">Produção</div><h1>Relatórios de impressão</h1><p>${s.wasted ? `Filamento perdido em falhas: <span class="num">${num(s.wasted)} g</span>` : 'Sem filamento perdido em falhas neste período.'}</p></div>
+  return `<div class="head"><div><div class="eyebrow">Produção</div><h1>Relatórios</h1><p>${s.wasted ? `Filamento perdido em falhas: <span class="num">${num(s.wasted)} g</span>` : 'Sem filamento perdido em falhas neste período.'}</p></div>
     <div class="actions">${downloads ? '<button class="btn" data-act="csv">Exportar CSV</button>' : ''}<button class="btn primary" data-act="new-job">Registar impressão</button></div></div>
     <div class="filters"><div class="field"><label for="f-month">Mês</label><input type="month" id="f-month" value="${st.month}"></div>
       <div class="field"><label for="f-printer">Impressora</label><select id="f-printer"><option value="">Todas</option>${S.printers.map(p => `<option value="${p.id}" ${st.repPrinter === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></div></div>
@@ -772,7 +772,8 @@ function vReports(){
     ${jobs.length ? `<div class="tbl-wrap"><table><thead><tr><th>Data</th><th>Peça</th><th>Cliente</th><th>Impressora</th><th>Filamento</th><th class="r">Gramas</th><th class="r">Tempo</th><th>Resultado</th><th></th></tr></thead><tbody>
       ${jobs.map(j => `<tr><td>${fmtDate(j.date)}</td><td>${esc(j.name)}${j.notes ? `<br><small class="muted">${esc(j.notes)}</small>` : ''}</td><td>${esc(clientName(j) || '—')}</td><td>${esc(pn(j.printerId))}</td><td>${usesOf(j).map(u => `<span class="usel">${swatch(spoolHex(u.spoolId))}${esc(sn(u.spoolId) || 'Sem bobine')}${usesOf(j).length > 1 ? ` <small class="muted num">${num(u.grams)} g</small>` : ''}</span>`).join('') || '—'}</td><td class="r num">${num(sumG(usesOf(j)))}</td><td class="r num">${hm(j.hours)}</td><td><span class="pill ${j.result === 'sucesso' ? 'ok' : 'bad'}">${j.result === 'sucesso' ? 'Sucesso' : 'Falha'}</span>${j.result === 'falha' && j.reason ? `<br><small class="muted">${esc(j.reason)}</small>` : ''}</td><td class="r" style="white-space:nowrap"><button class="btn ghost sm" data-act="edit-job" data-id="${j.id}">Editar</button><button class="btn ghost sm danger" data-act="del" data-col="jobs" data-id="${j.id}">Eliminar</button></td></tr>`).join('')}
     </tbody></table></div>` : '<div class="empty">Sem impressões registadas neste período.<button class="btn" data-act="new-job">Registar impressão</button></div>'}
-    ${profitTable(st.month)}`;
+    ${profitTable(st.month)}
+    ${profitByPanels()}`;
 }
 
 function libRow(m = {}){
@@ -842,7 +843,7 @@ function vSettings(){
 
 function artListRow(p){
   const e = expandArt(p), t = artTotals(e), n = e.comps.reduce((a, c) => a + c.qty, 0), sm = stepsMin(e) + e.comps.reduce((a, c) => a + (stepsMin(c) + (+c.laborH || 0) * 60) * c.qty, 0);
-  return `<tr class="click" data-act="edit-part" data-id="${p.id}" tabindex="0"><td style="width:52px">${thumbImg(p.thumb)}</td><td><b>${esc(p.name)}</b> <span class="pill info">Artigo</span>${p.ref ? `<br><small class="muted mono">${esc(p.ref)}</small>` : ''}<br><small class="muted">${esc(compsText(e))}${(p.mats || []).length ? ' · ' + esc(stockText(p.mats)) : ''}</small></td><td>${esc(clientName(p) || 'Geral')}</td><td>${n} peça${n === 1 ? '' : 's'}</td><td class="r num">${num(t.g, 1)} g</td><td class="r num">${hm(t.h)}</td><td class="r num">${sm ? sm + ' min' : '—'}</td><td class="r num"><b>${eur(partPrice(p))}</b>${hasFixed(p) ? '<br><small class="muted">fixo</small>' : ''}</td>
+  return `<tr class="click" data-act="edit-part" data-id="${p.id}" tabindex="0"><td style="width:52px">${thumbImg(p.thumb)}</td><td><b>${esc(p.name)}</b> <span class="pill info">Artigo</span>${(p.files || []).length ? ` <span class="pill" title="${esc(p.files.map(f => f.name).join(', '))}">${p.files.length} ficheiro${p.files.length > 1 ? 's' : ''}</span>` : ''}${p.ref ? `<br><small class="muted mono">${esc(p.ref)}</small>` : ''}<br><small class="muted">${esc(compsText(e))}${(p.mats || []).length ? ' · ' + esc(stockText(p.mats)) : ''}</small></td><td>${esc(clientName(p) || 'Geral')}</td><td>${n} peça${n === 1 ? '' : 's'}</td><td class="r num">${num(t.g, 1)} g</td><td class="r num">${hm(t.h)}</td><td class="r num">${sm ? sm + ' min' : '—'}</td><td class="r num"><b>${eur(partPrice(p))}</b>${hasFixed(p) ? '<br><small class="muted">fixo</small>' : ''}</td>
     <td class="r" style="white-space:nowrap"><button class="btn ghost sm" data-act="quote-part" data-id="${p.id}">Orçamentar</button><button class="btn ghost sm danger" data-act="del" data-col="parts" data-id="${p.id}">Eliminar</button></td></tr>`;
 }
 function vParts(){
@@ -854,7 +855,7 @@ function vParts(){
     <div class="filters"><div class="field" style="flex:1;min-width:200px"><label for="f-part-q">Procurar</label><input id="f-part-q" type="search" value="${esc(st.partQ)}" placeholder="Nome, referência ou cliente"></div>
       <div class="field"><label for="f-part-client">Cliente</label>${sel('f-part-client', [['', 'Todos'], ['__geral', 'Gerais (sem cliente)']].concat(clientOpts()), st.partClient)}</div></div>
     ${list.length ? `<div class="tbl-wrap"><table><thead><tr><th></th><th>Peça</th><th>Cliente</th><th>Material</th><th class="r">Filamento</th><th class="r">Impressão</th><th class="r">Mão de obra</th><th class="r">Preço</th><th></th></tr></thead><tbody>
-      ${list.map(p => isArt(p) ? artListRow(p) : `<tr class="click" data-act="edit-part" data-id="${p.id}" tabindex="0"><td style="width:52px">${thumbImg(p.thumb)}</td><td><b>${esc(p.name)}</b>${p.ref ? `<br><small class="muted mono">${esc(p.ref)}</small>` : ''}</td><td>${esc(clientName(p) || 'Geral')}</td><td>${filsOf(p).length > 1 ? `<span class="sws">${filsOf(p).map(f => swatch(matHex(f.mat) || f.hex)).join('')}</span>` : ''}${esc(filsTypes(p) || '—')}${filsOf(p).length > 1 ? ` <small class="muted">(${filsOf(p).length} filamentos)</small>` : ''}</td><td class="r num">${num(sumG(filsOf(p)), 1)} g</td><td class="r num">${hm(p.hours)}</td><td class="r num">${p.laborH ? num(p.laborH * 60) + ' min' : '—'}</td><td class="r num">${hasFixed(p) ? `<b>${eur(p.price)}</b>` : `${eur(partPrice(p))}<br><small class="warn-txt">calculado · sem preço</small>`}</td>
+      ${list.map(p => isArt(p) ? artListRow(p) : `<tr class="click" data-act="edit-part" data-id="${p.id}" tabindex="0"><td style="width:52px">${thumbImg(p.thumb)}</td><td><b>${esc(p.name)}</b>${(p.files || []).length ? ` <span class="pill" title="${esc(p.files.map(f => f.name).join(', '))}">${p.files.length} ficheiro${p.files.length > 1 ? 's' : ''}</span>` : ''}${p.ref ? `<br><small class="muted mono">${esc(p.ref)}</small>` : ''}</td><td>${esc(clientName(p) || 'Geral')}</td><td>${filsOf(p).length > 1 ? `<span class="sws">${filsOf(p).map(f => swatch(matHex(f.mat) || f.hex)).join('')}</span>` : ''}${esc(filsTypes(p) || '—')}${filsOf(p).length > 1 ? ` <small class="muted">(${filsOf(p).length} filamentos)</small>` : ''}</td><td class="r num">${num(sumG(filsOf(p)), 1)} g</td><td class="r num">${hm(p.hours)}</td><td class="r num">${p.laborH ? num(p.laborH * 60) + ' min' : '—'}</td><td class="r num">${hasFixed(p) ? `<b>${eur(p.price)}</b>` : `${eur(partPrice(p))}<br><small class="warn-txt">calculado · sem preço</small>`}</td>
         <td class="r" style="white-space:nowrap"><button class="btn ghost sm" data-act="art-from-part" data-id="${p.id}">Criar artigo</button><button class="btn ghost sm danger" data-act="del" data-col="parts" data-id="${p.id}">Eliminar</button></td></tr>`).join('')}
     </tbody></table></div><p class="muted" style="margin:0;font-size:.82rem">Preço de venda por unidade, com IVA incluído. No orçamento entra este preço e só o desconto o altera. Peças sem preço definido usam o cálculo pelo custo (margens das Definições).</p>`
     : `<div class="empty">${S.parts.length ? 'Nenhuma peça corresponde à pesquisa.' : 'Ainda não tem peças no catálogo. Crie uma à mão ou importe ficheiros G-code.'}<div class="actions"><button class="btn" data-act="import-parts">Importar G-code</button><button class="btn" data-act="new-part">Nova peça</button></div></div>`}`;
@@ -1088,6 +1089,38 @@ function orderResult(o){
   return {revenue, mat, energy, wear, labor, extras, stockCost, failed, nFail, cost, profit, planned, margin:revenue ? profit / revenue * 100 : 0, nJobs:jobs.length};
 }
 // relatório: encomendas com impressões no mês escolhido
+// lucro por artigo e por cliente, nas encomendas do período (real se já há impressões; senão o previsto)
+const PROF_PER = {mes:'Este mês', '3m':'Últimos 3 meses', ano:'Este ano', tudo:'Tudo'};
+function profitBreakdown(per){
+  const t = today(), from = per === 'mes' ? t.slice(0, 7) + '-01' : per === '3m' ? addDaysStr(t, -91) : per === 'ano' ? t.slice(0, 4) + '-01-01' : '';
+  const orders = S.orders.filter(o => o.closed !== 'cancelada' && (!from || (o.date || '') >= from));
+  const arts = {}, cls = {};
+  orders.forEach(o => {
+    const pf = orderProfit(o), q = S.quotes.find(x => x.id === o.quoteId), c = q ? calcQuote(q) : null;
+    const ck = o.clientId || '__' + (clientName(o) || 'Sem cliente'), cr = cls[ck] = cls[ck] || {name:clientName(o) || 'Sem cliente', id:o.clientId, n:0, rev:0, cost:0, profit:0, debt:0};
+    cr.n++; cr.rev += pf.revenue; cr.cost += pf.cost; cr.profit += pf.profit; cr.debt += orderMoney(o).due;
+    const add = (k, name, units, rev, cost) => { const a = arts[k] = arts[k] || {name, units:0, rev:0, cost:0, n:0}; a.units += units; a.rev += rev; a.cost += cost; a.n++; };
+    if (!c || !c.lines.length){ add('__sem', 'Encomendas sem orçamento', 0, pf.revenue, pf.cost); return; }
+    const lrev = c.lines.map(l => c.incl ? l.netEx : l.net * (c.net && c.gross - c.discount ? c.net / (c.gross - c.discount) : 1)), sumRev = lrev.reduce((a, v) => a + v, 0);
+    const sumCost = c.lines.reduce((a, l) => a + l.cost, 0) || 1;
+    (q.items || []).forEach((it, i) => add(it.partId || 'l_' + it.desc, it.desc || 'Artigo', +it.qty || 0, lrev[i], pf.cost * c.lines[i].cost / sumCost));
+    const rest = pf.revenue - sumRev; if (Math.abs(rest) > .004) add('__extra', 'Portes, urgência e extras', 0, rest, 0);
+  });
+  return {orders, arts:Object.values(arts).map(a => ({...a, profit:a.rev - a.cost})).sort((a, b) => b.profit - a.profit), cls:Object.values(cls).sort((a, b) => b.profit - a.profit)};
+}
+function profitByPanels(){
+  const per = st.profPer || 'ano', k = profitBreakdown(per), pc = (p, r) => r ? pctTxt(r2(p / r * 100)) : '—';
+  const chips = Object.entries(PROF_PER).map(([v, l]) => `<button class="chip" data-act="filter" data-k="profPer" data-v="${v}" aria-pressed="${per === v}">${l}</button>`).join('');
+  const neg = v => v < 0 ? 'neg-txt' : '';
+  return `<div class="panel-h"><div><h2>Lucro por artigo e por cliente</h2><small class="muted">${k.orders.length} encomenda${k.orders.length === 1 ? '' : 's'} (pela data da encomenda). Valores sem IVA; lucro real quando já há impressões registadas, senão o previsto.</small></div><div class="chips">${chips}</div></div>
+    ${k.orders.length ? `<div class="prof-grid">
+      <section class="panel"><h3>Por artigo</h3><div class="tbl-wrap"><table><thead><tr><th>Artigo</th><th class="r">Un.</th><th class="r">Faturado</th><th class="r">Lucro</th><th class="r">Margem</th><th class="r">Lucro/un.</th></tr></thead><tbody>
+        ${k.arts.map(a => `<tr><td>${esc(a.name)}</td><td class="r num">${a.units || '—'}</td><td class="r num">${eur(a.rev)}</td><td class="r num ${neg(a.profit)}"><b>${eur(a.profit)}</b></td><td class="r num">${pc(a.profit, a.rev)}</td><td class="r num">${a.units ? eur(a.profit / a.units) : '—'}</td></tr>`).join('')}
+      </tbody></table></div></section>
+      <section class="panel"><h3>Por cliente</h3><div class="tbl-wrap"><table><thead><tr><th>Cliente</th><th class="r">Enc.</th><th class="r">Faturado</th><th class="r">Lucro</th><th class="r">Margem</th><th class="r">Em dívida</th></tr></thead><tbody>
+        ${k.cls.map(c => `<tr ${c.id ? `class="click" data-act="edit-client" data-id="${c.id}" tabindex="0"` : ''}><td>${esc(c.name)}</td><td class="r num">${c.n}</td><td class="r num">${eur(c.rev)}</td><td class="r num ${neg(c.profit)}"><b>${eur(c.profit)}</b></td><td class="r num">${pc(c.profit, c.rev)}</td><td class="r num ${c.debt > .004 ? 'neg-txt' : ''}">${c.debt > .004 ? eur(c.debt) : '—'}</td></tr>`).join('')}
+      </tbody></table></div></section></div>` : '<div class="empty">Sem encomendas neste período.</div>'}`;
+}
 function profitTable(month){
   const ids = new Set(S.jobs.filter(j => j.orderId && monthOf(j.date) === month).map(j => j.orderId));
   const list = S.orders.filter(o => ids.has(o.id)).map(o => ({o, r:orderResult(o), m:orderMoney(o)})).sort((a, b) => a.r.margin - b.r.margin);
@@ -1351,14 +1384,14 @@ function gantt(){
     const items = S.plan.filter(p => p.printerId === pr.id && p.start).map(p => ({p, s:new Date(p.start), e:planEnd(p)})).filter(x => x.e > start && x.s < end).sort((a, b) => a.s - b.s);
     const act = items.filter(x => activePlan(x.p)); const over = new Set();
     for (let i = 1; i < act.length; i++) if (act[i].s < act[i - 1].e - 60e3){ over.add(act[i].p.id); over.add(act[i - 1].p.id); }
-    return `<div class="g-lane"><div class="g-name">${esc(pr.name)}${pr.status === 'parada' ? '<small>parada</small>' : ''}</div><div class="g-track">
+    return `<div class="g-lane"><div class="g-name">${esc(pr.name)}${pr.status === 'parada' ? '<small>parada</small>' : ''}</div><div class="g-track" data-pid="${pr.id}">
       ${off}${dayMarks.map(d => `<i class="g-sep" style="left:${pos(d)}%"></i>`).join('')}
       ${items.map(({p, s, e}) => { const l = Math.max(0, pos(s)), r = Math.min(100, pos(e)); const late = p.status === 'planeada' && s < new Date(now - 30 * 60e3);
         return `<button type="button" class="g-bar ${p.status}${over.has(p.id) ? ' overlap' : ''}${late ? ' late' : ''}" style="left:${l}%;width:${Math.max(.6, r - l)}%" data-act="edit-plan" data-id="${p.id}" title="${esc(`${p.desc} ×${p.qty} · ${fmtDT(p.start)} → ${fmtT(e)} · ${PSTATUS[p.status][0]}${p.orderNumber ? ' · ' + p.orderNumber : ''}`)}"><b>${esc(p.desc)}${p.qty > 1 ? ' ×' + p.qty : ''}</b><span>${fmtT(s)}–${fmtT(e)}${p.orderNumber ? ' · ' + esc(p.orderNumber) : ''}</span></button>`; }).join('')}
       ${now > start && now < end ? `<i class="g-now" style="left:${pos(now)}%"></i>` : ''}
     </div></div>`;
   }).join('');
-  return `<div class="gantt"><div class="g-inner">
+  return `<div class="gantt"><div class="g-inner" data-start="${start.getTime()}" data-span="${span}">
     <div class="g-lane g-head"><div class="g-name"></div><div class="g-track">${dayMarks.map((d, i) => `<span class="g-day" style="left:${pos(d)}%;width:${100 / days}%">${i === 0 ? 'Hoje' : d.toLocaleDateString('pt-PT', {weekday:'short', day:'2-digit', month:'2-digit'})}</span>`).join('')}${ticks.map(h => `<span class="g-tick" style="left:${h / (days * 24) * 100}%">${String(h % 24).padStart(2, '0')}h</span>`).join('')}</div></div>
     ${lanes || '<div class="empty">Adicione impressoras para planear a produção.</div>'}
   </div></div>`;
@@ -1407,7 +1440,7 @@ function vProduction(){
     </section>
     ${finPanel()}
     ${filQueuePanel()}
-    <div class="panel-h"><h2>Cronograma</h2><div class="chips">${chip(1, 'Hoje')}${chip(3, '3 dias')}${chip(7, '7 dias')}</div></div>
+    <div class="panel-h"><div><h2>Cronograma</h2><small class="muted">Arraste uma impressão planeada para mudar a hora ou a impressora (de 15 em 15 min).</small></div><div class="chips">${chip(1, 'Hoje')}${chip(3, '3 dias')}${chip(7, '7 dias')}</div></div>
     ${gantt()}
     <div class="legend"><span><i class="lg planeada"></i>Planeada</span><span><i class="lg a_imprimir"></i>A imprimir</span><span><i class="lg concluida"></i>Concluída</span><span><i class="lg falhada"></i>Falhada</span>${shopHours().on ? '<span><i class="lg off"></i>Oficina fechada</span>' : ''}<span><i class="lg overlap"></i>Sobreposta</span></div>
     <h2>Fila por impressora</h2>
@@ -1431,6 +1464,46 @@ function imgRefresh(px){
   $(`#${px}-img-hint`).textContent = IMGV[px] ? 'Imagem escolhida por si.' : imgPicker.fb[px] ? 'Sem imagem própria: usa a imagem do G-code.' : 'Fotografia ou render da peça (JPG, PNG…). É reduzida automaticamente.';
   const lab = document.querySelector(`#${px}-img-file`); if (lab) lab.parentElement.firstChild.textContent = IMGV[px] ? 'Trocar imagem' : 'Escolher imagem';
 }
+/* ---------- ficheiros do catálogo (STL, 3MF…) no Supabase Storage ---------- */
+const BUCKET = 'ficheiros', FILESV = {}, FILESNEW = [];
+const fsize = n => n > 1048576 ? num(n / 1048576, 1) + ' MB' : num(Math.max(1, n / 1024)) + ' KB';
+function filesBox(px, files, ownerId){
+  FILESV[px] = cp(files || []); filesBox.owner = ownerId; FILESNEW.length = 0;
+  return `<div class="field"><label>Ficheiros (STL, 3MF, STEP…)</label><div class="files-box" id="${px}-files">${filesList(px)}</div>
+    <div class="files-act"><label class="btn sm file-btn">Juntar ficheiros<input type="file" id="${px}-fileup" multiple accept=".stl,.3mf,.step,.stp,.obj,.f3d,.scad,.gcode,.bgcode,.zip,model/stl,model/3mf"></label><span class="hint" id="${px}-files-h">Ficam guardados na nuvem, só para quem tem acesso à empresa. Máximo 50 MB por ficheiro.</span></div></div>`;
+}
+function filesList(px){
+  const l = FILESV[px] || [];
+  return l.length ? l.map((f, i) => `<div class="file-row"><span class="file-ext">${esc((f.name.split('.').pop() || '').slice(0, 5).toUpperCase())}</span><span class="file-n"><b>${esc(f.name)}</b><small>${fsize(f.size)} · ${fmtDate((f.at || '').slice(0, 10))}</small></span><button type="button" class="btn ghost sm" data-act="file-get" data-px="${px}" data-i="${i}">Descarregar</button><button type="button" class="btn ghost sm danger" data-act="file-rm" data-px="${px}" data-i="${i}">Remover</button></div>`).join('') : '<span class="muted" style="font-size:.85rem">Sem ficheiros.</span>';
+}
+async function filesUpload(px, list){
+  const h = $(`#${px}-files-h`);
+  for (const f of list){
+    if (f.size > 50 * 1048576){ toast(`${f.name}: tem mais de 50 MB.`); continue; }
+    const safe = f.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w.-]+/g, '_').slice(-120);
+    const path = `${WS}/${filesBox.owner}/${Date.now().toString(36)}-${safe}`;
+    if (h) h.textContent = `A enviar ${f.name}…`;
+    const {error} = await sb.storage.from(BUCKET).upload(path, f, {contentType:f.type || 'application/octet-stream', upsert:false});
+    if (error){ toast(`Não foi possível enviar ${f.name}: ${error.message}`); continue; }
+    FILESV[px].push({name:f.name, path, size:f.size, at:new Date().toISOString()}); FILESNEW.push(path);
+  }
+  if (h) h.textContent = 'Os ficheiros novos ficam associados quando guardar.';
+  $(`#${px}-files`).innerHTML = filesList(px);
+}
+async function fileGet(f){
+  const {data, error} = await sb.storage.from(BUCKET).createSignedUrl(f.path, 120, {download:f.name});
+  if (error || !data){ toast('Não foi possível obter o ficheiro.'); return; }
+  const a = document.createElement('a'); a.href = data.signedUrl; a.download = f.name; a.rel = 'noopener'; document.body.appendChild(a); a.click(); a.remove();
+}
+// ao guardar: apaga do armazenamento os ficheiros que foram removidos da lista
+async function filesCommit(px, before){
+  const keep = new Set((FILESV[px] || []).map(f => f.path)), gone = (before || []).map(f => f.path).filter(x => !keep.has(x));
+  FILESNEW.length = 0;
+  if (gone.length) await sb.storage.from(BUCKET).remove(gone).catch(() => {});
+  return cp(FILESV[px] || []);
+}
+// ao fechar sem guardar: apaga os que foram enviados nesta janela
+function filesAbandon(){ if (FILESNEW.length){ const x = FILESNEW.splice(0); sb.storage.from(BUCKET).remove(x).catch(() => {}); } }
 // reduz para no máximo 320 px e JPEG, para não pesar nos orçamentos
 function readItemImage(file, px){
   if (!/^image\//.test(file.type)){ toast('Escolha um ficheiro de imagem.'); return; }
@@ -2768,6 +2841,7 @@ function partForm(p, opts = {}){
     <div class="src-box" id="pt-src" ${p.src ? '' : 'hidden'}>${srcBox()}</div>
     <div class="row">${F('pt-name', 'Nome da peça', inp('pt-name', p.name, 'text', 'placeholder="ex.: Suporte de parede"'))}${F('pt-ref', 'Referência', inp('pt-ref', p.ref, 'text', 'placeholder="opcional"'))}${F('pt-client', 'Cliente', sel('pt-client', clientOpts([['', 'Geral (todos os clientes)']]), p.clientId))}</div>
     ${imgPicker('pt', p.img, p.gthumb || '')}
+    ${filesBox('pt', p.files, p.id)}
     <div class="field"><label>Filamentos por unidade (até ${MAXF})</label>${filEditor('pt', filsOf(p), 'mat')}<span class="hint">Peças multicor ou multimaterial: um filamento por cor/material, com as gramas de cada um.</span></div>
     <div class="row">${hmInputs('pt', p.hours)}${F('pt-labor', 'Mão de obra por unidade (min)', inp('pt-labor', Math.round((p.laborH || 0) * 60), 'number', 'min="0" step="1"'))}</div>
     <div class="purge-box" id="pt-purge-w"><div class="row">${F('pt-chg', 'Trocas de cor por unidade', inp('pt-chg', p.changes || 0, 'number', 'min="0" step="1"'))}${F('pt-pg', 'Purga por troca (g)', inp('pt-pg', p.purgeG ?? s.purgeG, 'number', 'min="0" step="0.1"'))}<div class="field"><label>Desperdício por unidade</label><div class="pay-ent" id="pt-purge"></div></div></div>
@@ -2784,7 +2858,7 @@ function partForm(p, opts = {}){
    handler: async () => {
     const n = readPart();
     if (!n.name){ toast('Indique o nome da peça.'); return; }
-    n.img = IMGV.pt || ''; n.thumb = n.img || n.gthumb || '';
+    n.img = IMGV.pt || ''; n.thumb = n.img || n.gthumb || ''; n.files = await filesCommit('pt', p.files);
     if (n.price == null){ n.price = r2(partCalc(n).price); toast(`Sem preço indicado: ficou o sugerido, ${eur(n.price)}.`); }
     await put('parts', n); closeDlg(); toast(isNew ? 'Peça criada.' : 'Peça atualizada.');
     if (opts.after) opts.after(n);
@@ -2817,6 +2891,7 @@ function artigoForm(p, opts = {}){
     <div class="row"><div class="field"><label for="ar-pmode">Preço de venda</label>${sel('ar-pmode', [['calc', 'Calculado (custo + margem)'], ['fixed', 'Preço fixo']], fixed ? 'fixed' : 'calc')}</div><div class="field" id="ar-fixed-w"><label for="ar-fixed">Preço fixo por artigo (€, com IVA)</label>${inp('ar-fixed', fixed ? p.fixedPrice : '', 'number', 'min="0" step="0.01"')}</div>${F('ar-vat', 'Taxa de IVA (%)', inp('ar-vat', vatOf(p), 'number', 'min="0" max="100" step="1"'))}</div>
     <div class="sum art-sum" id="ar-sum"></div>
     ${imgPicker('ar', p.img, ((p.comps || []).map(c => S.parts.find(x => x.id === c.partId)).find(x => x && x.thumb) || {}).thumb || '')}
+    ${filesBox('ar', p.files, p.id)}
     ${F('ar-notes', 'Notas', `<textarea id="ar-notes" placeholder="ex.: Colar a base antes de pintar">${esc(p.notes || '')}</textarea>`)}`,
   {wide:true, input: () => {
     $('#ar-fixed-w').hidden = val('ar-pmode') !== 'fixed';
@@ -2833,7 +2908,7 @@ function artigoForm(p, opts = {}){
     if (!n.name){ toast('Indique o nome do artigo.'); return; }
     if (!n.comps.length && !n.mats.length){ toast('Junte pelo menos uma peça impressa ou um material.'); return; }
     if (n.comps.some(c => c.partId === n.id)){ toast('Um artigo não pode conter-se a si próprio.'); return; }
-    const first = n.comps.map(c => S.parts.find(x => x.id === c.partId)).find(x => x && x.thumb); n.img = IMGV.ar || ''; n.thumb = n.img || (first ? first.thumb : '');
+    const first = n.comps.map(c => S.parts.find(x => x.id === c.partId)).find(x => x && x.thumb); n.img = IMGV.ar || ''; n.thumb = n.img || (first ? first.thumb : ''); n.files = await filesCommit('ar', p.files);
     await put('parts', n); closeDlg(); toast(isNew ? 'Artigo criado.' : 'Artigo atualizado.');
     if (opts.after) opts.after(n);
   }});
@@ -3017,6 +3092,43 @@ async function loadSample(){
   toast('Dados de exemplo carregados.');
 }
 
+/* ---------- arrastar impressões planeadas no gráfico ---------- */
+(() => {
+  let d = null, justDragged = 0;
+  document.addEventListener('pointerdown', e => {
+    const bar = e.target.closest('.g-bar.planeada'); if (!bar || e.button > 0) return;
+    const inner = bar.closest('.g-inner'), track = bar.closest('.g-track');
+    d = {bar, inner, track, id:bar.dataset.id, x0:e.clientX, y0:e.clientY, left0:bar.offsetLeft, moved:false, pid:track.dataset.pid};
+    bar.setPointerCapture(e.pointerId);
+  });
+  document.addEventListener('pointermove', e => {
+    if (!d) return;
+    const dx = e.clientX - d.x0, dy = e.clientY - d.y0;
+    if (!d.moved && Math.hypot(dx, dy) < 5) return;
+    if (!d.moved){ d.moved = true; d.bar.classList.add('dragging'); d.tip = document.createElement('i'); d.tip.className = 'g-tip'; d.bar.appendChild(d.tip); }
+    const el = document.elementsFromPoint(e.clientX, e.clientY).find(x => x.classList && x.classList.contains('g-track') && x.dataset.pid);
+    if (el && el !== d.track){ el.appendChild(d.bar); d.track = el; }
+    const w = d.track.clientWidth, span = +d.inner.dataset.span, start = +d.inner.dataset.start;
+    let px = Math.max(0, Math.min(w - 4, d.left0 + dx));
+    let t = start + px / w * span; t = Math.round(t / 900e3) * 900e3; px = (t - start) / span * w;
+    d.bar.style.left = px / w * 100 + '%'; d.t = t; d.pid = d.track.dataset.pid;
+    d.tip.textContent = `${fmtDT(localDT(new Date(t)))} · ${(S.printers.find(p => p.id === d.pid) || {}).name || ''}`;
+  });
+  const end = async e => {
+    if (!d) return; const x = d; d = null;
+    if (!x.moved) return;
+    justDragged = Date.now(); x.bar.classList.remove('dragging');
+    const p = S.plan.find(q => q.id === x.id); if (!p || x.t == null){ render(); return; }
+    const when = new Date(x.t), ns = nextStart(when);
+    await put('plan', {...p, start:localDT(when), printerId:x.pid});
+    const others = S.plan.filter(q => q.id !== p.id && q.printerId === x.pid && activePlan(q) && new Date(q.start) < planEnd({...p, start:localDT(when)}) && planEnd(q) > when);
+    toast(`${p.desc}: ${fmtDT(localDT(when))}${ns - when > 60e3 ? ' · atenção: fora do horário da oficina' : ''}${others.length ? ' · sobrepõe-se a outra impressão' : ''}.`);
+    render();
+  };
+  document.addEventListener('pointerup', end); document.addEventListener('pointercancel', e => { if (d){ d = null; render(); } });
+  document.addEventListener('click', e => { if (Date.now() - justDragged < 400 && e.target.closest('.g-bar')){ e.stopPropagation(); e.preventDefault(); } }, true);
+})();
+
 /* ---------- eventos ---------- */
 document.addEventListener('click', async e => {
   const b = e.target.closest('[data-act]'); if (!b) return;
@@ -3050,6 +3162,8 @@ document.addEventListener('click', async e => {
       case 'rm-lost': { const q = find('quotes'); await put('quotes', {...q, status:'recusado'}); closeDlg(); toast(`Orçamento ${q.number} marcado como recusado.`); render(); break; }
       case 'use-eta': { $('#q-delivery').value = b.dataset.v; onInput && onInput(); break; }
       case 'pt-sugg': { $('#pt-sell').value = r2(partCalc({...partForm.read(), price:null}).price).toFixed(2); onInput && onInput(); break; }
+      case 'file-get': fileGet(FILESV[b.dataset.px][+b.dataset.i]); break;
+      case 'file-rm': { const px = b.dataset.px, f = FILESV[px].splice(+b.dataset.i, 1)[0]; if (f && FILESNEW.includes(f.path)){ FILESNEW.splice(FILESNEW.indexOf(f.path), 1); sb.storage.from(BUCKET).remove([f.path]).catch(() => {}); } $(`#${px}-files`).innerHTML = filesList(px); break; }
       case 'img-rm': IMGV[b.dataset.px] = ''; imgRefresh(b.dataset.px); break;
       case 'add-comp': { const w = document.createElement('div'); w.innerHTML = artigoForm.compRow(); $('#ar-comps').append(w.firstElementChild); onInput && onInput(); break; }
       case 'add-cost': { const w = document.createElement('div'); w.innerHTML = artigoForm.costRow(); $('#ar-costs').append(w.firstElementChild); onInput && onInput(); break; }
@@ -3176,6 +3290,7 @@ document.addEventListener('click', async e => {
           if (col === 'jobs' && item){ await applyJob(item, null); const pl = item.planId && S.plan.find(x => x.id === item.planId); if (pl){ const c = cp(pl); c.status = 'planeada'; delete c.jobId; await put('plan', c); } }
           if (col === 'orders') for (const x of S.plan.filter(x => x.orderId === id && activePlan(x))) await del('plan', x.id);
           if ((col === 'orders' || col === 'maint') && item && (item.stockUses || []).length) await applyStock(item.stockUses, null);
+          if (col === 'parts' && item && (item.files || []).length) await sb.storage.from(BUCKET).remove(item.files.map(f => f.path)).catch(() => {});
           await del(col, id); toast('Eliminado.');
         });
         break;
@@ -3209,6 +3324,7 @@ document.addEventListener('change', e => {
   if (e.target.id === 'f-printer'){ st.repPrinter = e.target.value; render(); }
   if (e.target.id === 'f-part-client'){ st.partClient = e.target.value; render(); }
   if (e.target.id === 's-logo' && e.target.files[0]) readLogo(e.target.files[0]);
+  if (/-fileup$/.test(e.target.id) && e.target.files.length){ const fs = [...e.target.files]; e.target.value = ''; filesUpload(e.target.id.replace(/-fileup$/, ''), fs); }
   if (/-img-file$/.test(e.target.id) && e.target.files[0]){ const f = e.target.files[0]; e.target.value = ''; readItemImage(f, e.target.id.replace(/-img-file$/, '')); }
   if (e.target.id === 'backup-file' && e.target.files[0]){ const f = e.target.files[0]; e.target.value = ''; importBackupFile(f); }
   if (e.target.id === 'm-printer'){ $('#m-task').innerHTML = maintForm.taskOpts(e.target.value).map(([k, l]) => `<option value="${esc(k)}">${esc(l)}</option>`).join(''); const p = S.printers.find(x => x.id === e.target.value); $('#m-hours').value = p ? p.hours || 0 : 0; onInput && onInput(); }
@@ -3221,6 +3337,6 @@ document.addEventListener('drop', e => {
   const z = e.target.closest && e.target.closest('#g-drop'); if (z) z.classList.remove('over');
   if (z && onGcode){ const fs = [...e.dataTransfer.files]; readGcodeInto(z.querySelector('input').multiple ? fs : fs.slice(0, 1), onGcode); }
 });
-$('#dlg').addEventListener('close', () => { onSubmit = onInput = onGcode = null; });
+$('#dlg').addEventListener('close', () => { onSubmit = onInput = onGcode = null; filesAbandon(); });
 
 init();
