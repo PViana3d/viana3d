@@ -14,12 +14,13 @@ const val = id => { const e = document.getElementById(id); return e ? e.value : 
 const numv = id => parseFloat(String(val(id)).replace(',', '.')) || 0;
 
 const MAT_COLORS = {PLA:'#4C8BF5', PETG:'#0A9E8F', ABS:'#D9822B', ASA:'#B05FD0', TPU:'#D9466F', Resina:'#7C8A2E', Outro:'#7A8784'};
-const DEF = {company:'Oficina 3D', kwh:0.16, labor:15, margin:40, failure:10, vat:23, low:150, delivery:5, payAdj:50,
+const BRAND = {name:'Serras', hl:'3D', tag:'Impressão 3D · Decoração · Peças Personalizadas', amber:'#B26A12', amberLight:'#F4B04A', ink:'#0B0C0F'};
+const DEF = {company:'Serras3D', docStyle:'serras3d', kwh:0.16, labor:15, margin:40, failure:10, vat:23, low:150, delivery:5, payAdj:50,
   purgeG:1, packs:[],
   shopOn:true, shopDays:[1,2,3,4,5], shopStart:'09:00', shopEnd:'19:00',
   matPrices:{PLA:20, PETG:22, ABS:22, ASA:28, TPU:30, Resina:35},
   cNif:'', cAddress:'', cPhone:'', cEmail:'', cWeb:'', cIban:'', logo:'', pdfColor:'#B26A12',
-  cond:'Preços em euros. Portes de envio não incluídos, salvo indicação em contrário.'};
+  cond:'Preços em euros, com IVA incluído.'};
 const COLS = ['spools','printers','maint','jobs','quotes','clients','parts','orders','plan','purchases','stock'];
 const S = {spools:[], printers:[], maint:[], jobs:[], quotes:[], clients:[], parts:[], orders:[], plan:[], purchases:[], stock:[], settings:cp(DEF)};
 const QSTATUS = {rascunho:['Rascunho',''], enviado:['Enviado','info'], aceite:['Aceite','ok'], recusado:['Recusado','bad']};
@@ -821,6 +822,8 @@ function vSettings(){
       <div class="field"><label for="s-address">Morada</label><textarea id="s-address">${esc(s.cAddress)}</textarea></div>
       <div class="field"><label for="s-iban">IBAN (opcional)</label><input id="s-iban" value="${esc(s.cIban)}"><span class="hint">Aparece nas condições de pagamento.</span></div>
     </div>
+    <div class="field"><label for="s-docstyle">Aspeto dos documentos para clientes</label>${sel('s-docstyle', [['serras3d', 'Marca Serras3D (logótipo e âmbar)'], ['custom', 'Personalizado (logótipo e cor abaixo)']], s.docStyle || 'serras3d')}
+      <span class="hint">Orçamentos, encomendas, comprovativos, página do orçamento online e etiquetas. Com a marca Serras3D, o logótipo e a cor abaixo não são usados.</span><div class="brand-prev">${serraSvg(BRAND.amber, 28)}<span><b>Serras<i>3D</i></b><small>${esc(BRAND.tag)}</small></span></div></div>
     <div class="row">
       <div class="field"><label>Logótipo</label><div class="logo-box"><div class="logo-prev" id="s-logo-prev">${(st.logo !== undefined ? st.logo : s.logo) ? `<img src="${esc(st.logo !== undefined ? st.logo : s.logo)}" alt="Logótipo">` : '<span class="muted">Sem logótipo</span>'}</div>
         <label class="btn sm file-btn">Escolher imagem<input type="file" id="s-logo" accept="image/png,image/jpeg,image/webp,image/svg+xml"></label>${(st.logo !== undefined ? st.logo : s.logo) ? '<button type="button" class="btn ghost sm" data-act="logo-rm">Remover</button>' : ''}</div><span class="hint">PNG com fundo transparente fica melhor.</span></div>
@@ -1408,25 +1411,74 @@ const addDaysStr = (d, n) => { const x = new Date((d || today()) + 'T12:00'); x.
 const longDate = d => d ? new Date(d + 'T12:00').toLocaleDateString('pt-PT', {day:'numeric', month:'long', year:'numeric'}) : '—';
 const clientMat = code => !code ? '' : code.startsWith('s:') ? (() => { const s = S.spools.find(x => x.id === code.slice(2)); return s ? `${s.material} ${s.color.replace(/\s*\(exemplo\)/, '')}` : ''; })() : ((libFind(code.slice(2)) || {}).name || code.slice(2));
 
+/* ---------- marca Serras3D nos documentos ---------- */
+const isBrand = (s = settings()) => (s.docStyle || 'serras3d') === 'serras3d';
+const docColor = (s = settings()) => isBrand(s) ? BRAND.amber : s.pdfColor || BRAND.amber;
+// símbolo "serra em camadas": dois picos cortados em riscas horizontais (unidades 120 × 100)
+// (a forma é a união de dois triângulos; cortar cada um à parte evita pontes de largura zero entre os picos)
+const SERRA = [[[0, 100], [40, 26], [86.25, 100]], [[30, 100], [74, 12], [120, 100]]];
+function serraBands(){
+  const clip = (poly, y, keepBelow) => { const out = []; for (let i = 0; i < poly.length; i++){ const a = poly[i], b = poly[(i + 1) % poly.length], ina = keepBelow ? a[1] >= y : a[1] <= y, inb = keepBelow ? b[1] >= y : b[1] <= y;
+    if (ina) out.push(a); if (ina !== inb){ const t = (y - a[1]) / (b[1] - a[1]); out.push([a[0] + t * (b[0] - a[0]), y]); } } return out; };
+  const bands = []; for (let y = 12; y <= 92; y += 8) SERRA.forEach(t => { const p = clip(clip(t, y, true), y + 5, false); if (p.length > 2) bands.push(p); });
+  return bands;
+}
+const serraSvg = (color = BRAND.amber, size = 40) => `<svg viewBox="0 0 120 100" width="${size * 1.2}" height="${size}" aria-hidden="true">${serraBands().map(p => `<polygon fill="${color}" points="${p.map(q => q.map(v => +v.toFixed(2)).join(',')).join(' ')}"/>`).join('')}</svg>`;
+function pdfSerra(doc, x, y, h, rgb){
+  const k = h / 100; doc.setFillColor(...rgb);
+  serraBands().forEach(p => { const d = p.slice(1).map((q, i) => [(q[0] - p[i][0]) * k, (q[1] - p[i][1]) * k]); doc.lines(d, x + p[0][0] * k, y + p[0][1] * k, [1, 1], 'F', true); });
+}
+// logótipo (símbolo + Serras3D + frase); devolve a altura usada
+function pdfLockup(doc, x, y, h = 15, mono = false){
+  const amber = mono ? [0, 0, 0] : hexRgb(BRAND.amber), ink = mono ? [0, 0, 0] : [11, 12, 15];
+  pdfSerra(doc, x, y, h, amber);
+  const tx = x + h * 1.2 + h * 0.3, fs = h * 1.75;
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(fs); doc.setTextColor(...ink); doc.text(BRAND.name, tx, y + h * 0.62);
+  const w = doc.getTextWidth(BRAND.name); doc.setTextColor(...amber); doc.text(BRAND.hl, tx + w, y + h * 0.62);
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(h * 0.52); doc.setTextColor(...(mono ? [0, 0, 0] : [61, 58, 52])); doc.text(pdfT(BRAND.tag), tx, y + h * 0.98);
+  return h;
+}
+// cabeçalho comum dos documentos para o cliente
+function pdfHeader(doc, s, y, M, W, grey){
+  let logoH = 0;
+  const brand = isBrand(s);
+  if (brand) logoH = pdfLockup(doc, M, y, 15);
+  else if (s.logo){ try{ const p = doc.getImageProperties(s.logo); const r = p.width / p.height; let h = 20, w = h * r; if (w > 60){ w = 60; h = w / r; } doc.addImage(s.logo, p.fileType || 'PNG', M, y, w, h); logoH = h; }catch(e){} }
+  const comp = [...String(s.cAddress || '').split('\n'), [s.cNif ? 'NIF ' + s.cNif : '', s.cPhone].filter(Boolean).join('  ·  '), [s.cEmail, s.cWeb].filter(Boolean).join('  ·  ')].map(x => x.trim()).filter(Boolean);
+  const showName = !brand || (s.company && !/^serras\s*3d$/i.test(s.company.trim()));
+  let ty = y + 4;
+  if (showName){ doc.setFont('helvetica', 'bold'); doc.setFontSize(brand ? 10 : 13); doc.setTextColor(28, 34, 32); doc.text(pdfT(s.company), W - M, y + (brand ? 4 : 5), {align:'right'}); ty = y + (brand ? 9 : 10.5); }
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); doc.setTextColor(...grey); comp.forEach((l, i) => doc.text(pdfT(l), W - M, ty + i * 4, {align:'right'}));
+  y = Math.max(y + logoH, ty + comp.length * 4 - 2) + 4;
+  const acc = hexRgb(docColor(s));
+  if (brand){ // riscas finas, como camadas
+    doc.setFillColor(...acc); doc.rect(M, y, W - 2 * M, 0.9, 'F'); doc.setFillColor(...acc.map(v => Math.round(v * .35 + 255 * .65))); doc.rect(M, y + 1.6, W - 2 * M, 0.45, 'F');
+  } else { doc.setDrawColor(...acc); doc.setLineWidth(0.9); doc.line(M, y, W - M, y); }
+  return y + 12;
+}
+function pdfFooter(doc, s, ref, M, W, H, grey, light){
+  const n = doc.getNumberOfPages(), brand = isBrand(s);
+  for (let i = 1; i <= n; i++){
+    doc.setPage(i); doc.setDrawColor(...light); doc.setLineWidth(0.3); doc.line(M, H - 14, W - M, H - 14);
+    let x = M;
+    if (brand){ pdfSerra(doc, M, H - 12.4, 3.6, hexRgb(BRAND.amber)); x = M + 6; }
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(7.5); doc.setTextColor(...grey);
+    doc.text(pdfT([brand ? 'Serras3D' : s.company, brand && s.company && !/^serras\s*3d$/i.test(s.company.trim()) ? s.company : '', s.cNif ? 'NIF ' + s.cNif : '', s.cWeb || s.cEmail].filter(Boolean).join('  ·  ')), x, H - 9.5);
+    doc.text(pdfT(`${ref}  ·  Página ${i} de ${n}`), W - M, H - 9.5, {align:'right'});
+  }
+}
 function quotePdf(jsPDF, q){
   const s = settings(), c = calcQuote(q), cl = S.clients.find(x => x.id === q.clientId) || (q.clientId ? null : q._newClient) || null;
   const doc = new jsPDF({unit:'mm', format:'a4', compress:true});
   const W = 210, H = 297, M = 16, CW = W - 2 * M, BOTTOM = H - 24;
-  const acc = hexRgb(s.pdfColor), ink = [28, 34, 32], grey = [104, 114, 110], light = [226, 231, 229];
+  const acc = hexRgb(docColor(s)), ink = [28, 34, 32], grey = [104, 114, 110], light = [226, 231, 229];
   const T = (txt, x, y, o) => doc.text(pdfT(txt), x, y, o);
   const font = (size, style = 'normal', col = ink) => { doc.setFont('helvetica', style); doc.setFontSize(size); doc.setTextColor(...col); };
   const wrap = (txt, w) => doc.splitTextToSize(pdfT(txt), w);
   let y = M;
 
   // cabeçalho: logótipo à esquerda, empresa à direita
-  let logoH = 0;
-  if (s.logo){ try{ const p = doc.getImageProperties(s.logo); const r = p.width / p.height; let h = 20, w = h * r; if (w > 60){ w = 60; h = w / r; } doc.addImage(s.logo, p.fileType || 'PNG', M, y, w, h); logoH = h; }catch(e){} }
-  font(13, 'bold'); T(s.company, W - M, y + 5, {align:'right'});
-  const comp = [...String(s.cAddress || '').split('\n'), [s.cNif ? 'NIF ' + s.cNif : '', s.cPhone].filter(Boolean).join('  ·  '), [s.cEmail, s.cWeb].filter(Boolean).join('  ·  ')].map(x => x.trim()).filter(Boolean);
-  font(8.5, 'normal', grey); comp.forEach((l, i) => T(l, W - M, y + 10.5 + i * 4, {align:'right'}));
-  y = Math.max(y + logoH, y + 10.5 + comp.length * 4) + 4;
-  doc.setDrawColor(...acc); doc.setLineWidth(0.9); doc.line(M, y, W - M, y);
-  y += 12;
+  y = pdfHeader(doc, s, y, M, W, grey);
 
   // título e dados do orçamento
   font(24, 'bold', acc); T('Orçamento', M, y);
@@ -1518,12 +1570,7 @@ function quotePdf(jsPDF, q){
   font(7.5, 'normal', grey); T('Assinatura do cliente', M, y + 15); T('Data', W - M - 50, y + 15);
 
   // rodapé em todas as páginas
-  const n = doc.getNumberOfPages();
-  for (let i = 1; i <= n; i++){
-    doc.setPage(i); doc.setDrawColor(...light); doc.setLineWidth(0.3); doc.line(M, H - 14, W - M, H - 14);
-    font(7.5, 'normal', grey); T([s.company, s.cNif ? 'NIF ' + s.cNif : '', s.cEmail].filter(Boolean).join('  ·  '), M, H - 9.5);
-    T(`${q.number}  ·  Página ${i} de ${n}`, W - M, H - 9.5, {align:'right'});
-  }
+  pdfFooter(doc, s, q.number, M, W, H, grey, light);
   doc.setProperties({title:pdfT(`Orçamento ${q.number}`), subject:pdfT(cname), creator:pdfT(s.company)});
   return doc;
 }
@@ -1538,7 +1585,7 @@ function quoteSnap(q){
   quoteExtras(c).forEach(x => lines.push({desc:x.desc, ref:'', mats:'', qty:1, unit:r2(x.net), disc:0, net:r2(x.net)}));
   const QT = quoteTotals(c, q);
   return {number:q.number, date:q.date, validUntil:addDaysStr(q.date, q.validity), deliveryDays:+q.deliveryDays || 0, client:clientName(q), clientNif:cl ? cl.nif || '' : '',
-    company:{name:s.company, nif:s.cNif, address:s.cAddress, email:s.cEmail, phone:s.cPhone, web:s.cWeb, color:s.pdfColor, logo:(s.logo || '').length < 120000 ? s.logo || '' : ''},
+    company:{name:s.company, nif:s.cNif, address:s.cAddress, email:s.cEmail, phone:s.cPhone, web:s.cWeb, color:docColor(s), brand:isBrand(s), logo:(s.logo || '').length < 120000 ? s.logo || '' : ''},
     lines, gross:r2(c.gross), discount:r2(c.discount), net:r2(c.net), vat:q.vat || c.incl ? r2(c.vat) : null, vatPct:s.vat, incl:c.incl, tot:QT.rows, totLabel:QT.label, total:c.total, pAdj:ps.pAdj, adj:ps.adj, pEnt:ps.pEnt, ent:ps.ent,
     notes:q.notes || '', cond:condText(), iban:s.cIban || ''};
 }
@@ -1583,7 +1630,7 @@ async function publicQuote(token){
         <p class="auth-msg" id="pa-msg" hidden></p>
         <button class="btn primary" type="submit">Aceitar orçamento</button></form>`;
   box.innerHTML = `<article class="pub">
-    <header class="pub-h">${co.logo ? `<img src="${esc(co.logo)}" alt="">` : ''}<div><b>${esc(co.name || '')}</b><small>${esc([co.nif ? 'NIF ' + co.nif : '', co.phone, co.email, co.web].filter(Boolean).join(' · '))}</small></div></header>
+    <header class="pub-h">${co.brand ? `<div class="brand-lock">${serraSvg(BRAND.amber, 40)}<span><b>Serras<i>3D</i></b><small>${esc(BRAND.tag)}</small></span></div><div class="pub-co">${co.name && !/^serras\s*3d$/i.test(co.name.trim()) ? `<b>${esc(co.name)}</b>` : ''}<small>${esc([co.nif ? 'NIF ' + co.nif : '', co.phone, co.email, co.web].filter(Boolean).join(' · '))}</small></div>` : `${co.logo ? `<img src="${esc(co.logo)}" alt="">` : ''}<div><b>${esc(co.name || '')}</b><small>${esc([co.nif ? 'NIF ' + co.nif : '', co.phone, co.email, co.web].filter(Boolean).join(' · '))}</small></div>`}</header>
     <div class="pub-t"><div><div class="eyebrow">Orçamento</div><h1>${esc(q.number)}</h1>${q.client ? `<p>Para <b>${esc(q.client)}</b></p>` : ''}</div>
       <dl class="meta"><dt>Data</dt><dd>${fmtDate(q.date)}</dd><dt>Válido até</dt><dd>${fmtDate(q.validUntil)}</dd><dt>Prazo de entrega</dt><dd>${q.deliveryDays ? q.deliveryDays + ' dias úteis após aceitação' : 'A combinar'}</dd></dl></div>
     <div class="tbl-wrap"><table><thead><tr><th>Descrição</th><th class="r">Qtd.</th><th class="r">Preço unit.</th><th class="r">Desc.</th><th class="r">Total</th></tr></thead><tbody>
@@ -1610,21 +1657,13 @@ async function publicQuote(token){
 /* ---------- PDF da encomenda e comprovativo de entrega ---------- */
 function pdfKit(jsPDF){
   const s = settings(), doc = new jsPDF({unit:'mm', format:'a4', compress:true});
-  const k = {s, doc, W:210, H:297, M:16, acc:hexRgb(s.pdfColor), ink:[28, 34, 32], grey:[104, 114, 110], light:[226, 231, 229], y:16};
+  const k = {s, doc, W:210, H:297, M:16, acc:hexRgb(docColor(s)), ink:[28, 34, 32], grey:[104, 114, 110], light:[226, 231, 229], y:16};
   k.CW = k.W - 2 * k.M; k.BOTTOM = k.H - 24;
   k.T = (txt, x, y, o) => doc.text(pdfT(txt), x, y, o);
   k.font = (size, style = 'normal', col = k.ink) => { doc.setFont('helvetica', style); doc.setFontSize(size); doc.setTextColor(...col); };
   k.wrap = (txt, w) => doc.splitTextToSize(pdfT(txt), w);
   k.page = need => { if (k.y + need > k.BOTTOM){ doc.addPage(); k.y = k.M; return true; } return false; };
-  k.head = () => {
-    const {M, W} = k; let y = k.y, logoH = 0;
-    if (s.logo){ try{ const p = doc.getImageProperties(s.logo); const r = p.width / p.height; let h = 20, w = h * r; if (w > 60){ w = 60; h = w / r; } doc.addImage(s.logo, p.fileType || 'PNG', M, y, w, h); logoH = h; }catch(e){} }
-    k.font(13, 'bold'); k.T(s.company, W - M, y + 5, {align:'right'});
-    const comp = [...String(s.cAddress || '').split('\n'), [s.cNif ? 'NIF ' + s.cNif : '', s.cPhone].filter(Boolean).join('  ·  '), [s.cEmail, s.cWeb].filter(Boolean).join('  ·  ')].map(x => x.trim()).filter(Boolean);
-    k.font(8.5, 'normal', k.grey); comp.forEach((l, i) => k.T(l, W - M, y + 10.5 + i * 4, {align:'right'}));
-    y = Math.max(y + logoH, y + 10.5 + comp.length * 4) + 4;
-    doc.setDrawColor(...k.acc); doc.setLineWidth(0.9); doc.line(M, y, W - M, y); k.y = y + 12;
-  };
+  k.head = () => { k.y = pdfHeader(doc, s, k.y, k.M, k.W, k.grey); };
   k.title = (title, number, meta) => {
     const {M, W} = k, y = k.y;
     k.font(title.length > 14 ? 18 : 22, 'bold', k.acc); k.T(title, M, y); k.font(11, 'bold'); k.T(number, M, y + 7);
@@ -1661,8 +1700,7 @@ function pdfKit(jsPDF){
   k.section = (label, lines, size = 9) => { k.font(size); const wl = lines.flatMap(l => k.wrap(l, k.CW)); k.page(wl.length * 4.3 + 9); k.font(7.5, 'bold', k.acc); k.T(label, k.M, k.y); k.font(size, 'normal', k.ink); wl.forEach((t, i) => doc.text(t, k.M, k.y + 5.5 + i * 4.3)); k.y += 5.5 + wl.length * 4.3 + 5; };
   k.foot = (ref, title) => {
     const {W, H, M} = k, n = doc.getNumberOfPages();
-    for (let i = 1; i <= n; i++){ doc.setPage(i); doc.setDrawColor(...k.light); doc.setLineWidth(0.3); doc.line(M, H - 14, W - M, H - 14);
-      k.font(7.5, 'normal', k.grey); k.T([s.company, s.cNif ? 'NIF ' + s.cNif : '', s.cEmail].filter(Boolean).join('  ·  '), M, H - 9.5); k.T(`${ref}  ·  Página ${i} de ${n}`, W - M, H - 9.5, {align:'right'}); }
+    pdfFooter(doc, s, ref, M, W, H, k.grey, k.light);
     doc.setProperties({title:pdfT(title), creator:pdfT(s.company)});
   };
   return k;
@@ -1679,12 +1717,13 @@ function orderPdf(jsPDF, o){
   k.table([{label:'Descrição'}, {label:'Qtd.', w:16, a:'right'}, {label:'Preço unit.', w:28, a:'right'}, {label:'Total', w:30, a:'right'}], rows);
   // totais
   const {doc, W, M} = k, tx = W - M - 78, net = +o.net || (c ? c.net : 0), vat = r2(m.total - net);
-  const tot = [['Total sem IVA', eur(net)], vat > .004 ? [`IVA`, eur(vat)] : ['IVA', 'Não incluído']];
+  const rates = c ? Object.keys(c.vatBy || {}).filter(r => Math.abs(c.vatBy[r]) > .004) : [];
+  const tot = [['Total sem IVA', eur(net)], ...(vat > .004 ? (rates.length > 1 ? rates.map(r => [`IVA (${num(+r)}%)`, eur(c.vatBy[r])]) : [[rates.length ? `IVA (${num(+rates[0])}%)` : 'IVA', eur(vat)]]) : [['IVA', 'Não incluído']])];
   k.page(tot.length * 6 + 16);
   tot.forEach(([a, b], i) => { k.font(9, 'normal', k.grey); k.T(a, tx, k.y + 4 + i * 6); k.font(9.5); k.T(b, W - M, k.y + 4 + i * 6, {align:'right'}); });
   const by = k.y + tot.length * 6 + 1.5;
   doc.setFillColor(...k.acc); doc.roundedRect(tx - 3, by, 81, 11, 1.5, 1.5, 'F');
-  k.font(10, 'bold', [255, 255, 255]); k.T('Total', tx, by + 7.2); k.font(13, 'bold', [255, 255, 255]); k.T(eur(m.total), W - M - 2, by + 7.4, {align:'right'});
+  k.font(10, 'bold', [255, 255, 255]); k.T(vat > .004 ? 'Total com IVA' : 'Total', tx, by + 7.2); k.font(13, 'bold', [255, 255, 255]); k.T(eur(m.total), W - M - 2, by + 7.4, {align:'right'});
   k.y = by + 19;
   // pagamentos
   k.font(7.5, 'bold', k.acc); k.page(20); k.T('PAGAMENTOS', M, k.y); k.y += 4;
@@ -2031,7 +2070,9 @@ function orderLabelsPdf(jsPDF, qrcode, orders, mode, vols){
     const line = (y, dash) => { if (dry) return; doc.setDrawColor(...K); doc.setLineWidth(dash ? .2 : .4); if (dash) doc.setLineDashPattern([1, 1], 0); doc.line(M, y, W - M, y); if (dash) doc.setLineDashPattern([], 0); };
     const fit = (t, w, z) => { font(z, 'bold'); while (z > 10 && doc.getTextWidth(pdfT(t)) > w){ z -= 1; doc.setFontSize(z); } return z; };
     let y = M + 3;
-    font(8.5, 'bold'); T(pdfT(s.company || ''), M, y); font(7.5); T(pdfT(fmtDate(today())), W - M, y, {align:'right'}); y += 2.5; line(y); y += 4;
+    if (isBrand(s)){ if (!dry) pdfSerra(doc, M, y - 3.6, 4.4, K); font(9.5, 'bold'); T('Serras3D', M + 6.6, y); }
+    else { font(8.5, 'bold'); T(pdfT(s.company || ''), M, y); }
+    font(7.5); T(pdfT(fmtDate(today())), W - M, y, {align:'right'}); y += 2.5; line(y); y += 4;
     const qs = 22, tw = CW - qs - 2;
     if (!dry) drawQR(doc, qrcode, orderUrl(o), W - M - qs, y - 1.5, qs);
     font(7, 'bold'); T('ENCOMENDA', M, y + 1); const zn = fit(o.number, tw, 22); T(pdfT(o.number), M, y + 9); y += 15;
@@ -2837,7 +2878,7 @@ function quoteForm(q, opts = {}){
 }
 function quoteText(q){
   const c = calcQuote(q), s = settings(), cl = S.clients.find(x => x.id === q.clientId);
-  const lines = [`${s.company} — Orçamento ${q.number}`, `Data: ${fmtDate(q.date)} · Válido por ${q.validity} dias`, +q.deliveryDays ? `Prazo de entrega: ${q.deliveryDays} dias úteis após aceitação` : '',
+  const lines = [`${isBrand(s) ? 'Serras3D' : s.company} — Orçamento ${q.number}`, `Data: ${fmtDate(q.date)} · Válido por ${q.validity} dias`, +q.deliveryDays ? `Prazo de entrega: ${q.deliveryDays} dias úteis após aceitação` : '',
     clientName(q) ? `Cliente: ${clientName(q)}${cl && cl.nif ? ` (NIF ${cl.nif})` : ''}` : '', '',
     ...(q.items || []).map((it, i) => { const l = c.lines[i]; return `• ${it.desc || 'Peça'} — ${it.qty} un. × ${eur(l.unitPrice)}${l.disc ? ` − ${num(it.disc, 1)}% desconto` : ''} = ${eur(l.net)}`; }),
     ...quoteExtras(c).map(x => `• ${x.desc} — ${eur(x.net)}`), '',
@@ -3041,7 +3082,7 @@ document.addEventListener('submit', async e => {
     if (lib.some(m => !m.name)){ toast('Dê um nome a cada material da biblioteca.'); return; }
     if (new Set(lib.map(m => m.name.toUpperCase())).size < lib.length){ toast('Há dois materiais com o mesmo nome na biblioteca.'); return; }
     const mp = {...s.matPrices}; lib.forEach(m => { if (m.id === m.type) mp[m.type] = m.eurKg; });
-    try{ await putSettings({...s, company:val('s-company').trim() || 'Oficina 3D', kwh:numv('s-kwh'), labor:numv('s-labor'), margin:numv('s-margin'), failure:numv('s-failure'), vat:numv('s-vat'), low:numv('s-low'), delivery:numv('s-delivery'), payAdj:Math.min(100, Math.max(0, numv('s-payadj'))), purgeG:numv('s-purge'), packs:readStock('sp'), shopOn:$('#s-shopon').checked, shopDays:[0,1,2,3,4,5,6].filter(d => $('#s-day-' + d).checked), shopStart:val('s-shopa') || '09:00', shopEnd:val('s-shopb') || '19:00', matPrices:mp, materials:lib, cNif:val('s-nif').trim(), cPhone:val('s-phone').trim(), cEmail:val('s-email').trim(), cWeb:val('s-web').trim(), cAddress:val('s-address').trim(), cIban:val('s-iban').trim(), pdfColor:val('s-color') || '#0A7470', cond:val('s-cond').trim(), logo:st.logo !== undefined ? st.logo : (s.logo || '')}); st.logo = undefined; toast('Definições guardadas.'); }catch(err){}
+    try{ await putSettings({...s, company:val('s-company').trim() || 'Serras3D', docStyle:val('s-docstyle') || 'serras3d', kwh:numv('s-kwh'), labor:numv('s-labor'), margin:numv('s-margin'), failure:numv('s-failure'), vat:numv('s-vat'), low:numv('s-low'), delivery:numv('s-delivery'), payAdj:Math.min(100, Math.max(0, numv('s-payadj'))), purgeG:numv('s-purge'), packs:readStock('sp'), shopOn:$('#s-shopon').checked, shopDays:[0,1,2,3,4,5,6].filter(d => $('#s-day-' + d).checked), shopStart:val('s-shopa') || '09:00', shopEnd:val('s-shopb') || '19:00', matPrices:mp, materials:lib, cNif:val('s-nif').trim(), cPhone:val('s-phone').trim(), cEmail:val('s-email').trim(), cWeb:val('s-web').trim(), cAddress:val('s-address').trim(), cIban:val('s-iban').trim(), pdfColor:val('s-color') || '#0A7470', cond:val('s-cond').trim(), logo:st.logo !== undefined ? st.logo : (s.logo || '')}); st.logo = undefined; toast('Definições guardadas.'); }catch(err){}
   }
 });
 document.addEventListener('input', e => {
