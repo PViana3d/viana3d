@@ -2198,6 +2198,108 @@ function spoolForm(s){
     await put('spools', s); closeDlg(); toast(isNew ? 'Bobine adicionada.' : 'Bobine atualizada.');
   }});
 }
+/* ---------- impressão direta na impressora térmica (ESC/POS) ---------- */
+// "documento" com a mesma interface do jsPDF usada pelas etiquetas, mas que desenha num canvas (pontos da impressora)
+const IMGCACHE = new Map();
+async function preloadImgs(srcs){ await Promise.all([...new Set(srcs.filter(Boolean))].filter(x => !IMGCACHE.has(x)).map(src => new Promise(res => { const i = new Image(); i.onload = () => { IMGCACHE.set(src, i); res(); }; i.onerror = () => res(); i.src = src; }))); }
+const thermalCfg = () => { let c = {}; try{ c = JSON.parse(localStorage.getItem('thermal') || '{}'); }catch(e){} return {via:/Win/i.test(navigator.platform || navigator.userAgent) ? 'serial' : 'usb', dots:576, dpm:8, cut:true, baud:9600, feed:3, ...c}; };
+const saveThermal = c => { try{ localStorage.setItem('thermal', JSON.stringify(c)); }catch(e){} };
+function rasterDocClass(cfg){
+  const dpm = cfg.dpm, wmm = cfg.dots / dpm;
+  return class RasterDoc {
+    constructor(o){ this.pages = []; this.W = o.format[0]; this.off = (this.W - wmm) / 2; this._page(o.format[1]); this.fs = 10; this.fam = 'normal'; this.tc = '#000'; this.dc = '#000'; this.fc = '#000'; this.lw = .2; this.dash = []; }
+    _page(h){ const c = document.createElement('canvas'); c.width = cfg.dots; c.height = Math.ceil(h * dpm); const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); this.pages.push(c); this.c = x; }
+    addPage(f){ this._page(f[1]); }
+    X(v){ return (v - this.off) * dpm; } Y(v){ return v * dpm; }
+    rgb(a){ return a.length === 1 ? `rgb(${a[0]},${a[0]},${a[0]})` : `rgb(${a[0]},${a[1]},${a[2]})`; }
+    setFont(f, st){ this.fam = st || 'normal'; } setFontSize(z){ this.fs = z; }
+    _font(){ this.c.font = `${this.fam === 'bold' ? 'bold ' : ''}${this.fs * .3528 * dpm}px Arial, Helvetica, sans-serif`; }
+    setTextColor(...a){ this.tc = this.rgb(a); } setDrawColor(...a){ this.dc = this.rgb(a); } setFillColor(...a){ this.fc = this.rgb(a); }
+    setLineWidth(w){ this.lw = w; } setLineDashPattern(d){ this.dash = d || []; } setProperties(){}
+    getTextWidth(t){ this._font(); return this.c.measureText(String(t)).width / dpm; }
+    splitTextToSize(t, w){ const out = []; String(t).split('\n').forEach(par => { let cur = ''; par.split(' ').forEach(word => { const tr = cur ? cur + ' ' + word : word; if (this.getTextWidth(tr) <= w || !cur) cur = tr; else { out.push(cur); cur = word; } }); out.push(cur); }); return out; }
+    text(t, x, y, o = {}){ this._font(); const c = this.c; c.fillStyle = this.tc; c.textBaseline = 'alphabetic'; c.textAlign = o.align === 'right' ? 'right' : o.align === 'center' ? 'center' : 'left'; (Array.isArray(t) ? t : [t]).forEach((l, i) => c.fillText(String(l), this.X(x), this.Y(y + i * this.fs * .3528 * 1.15))); }
+    line(x1, y1, x2, y2){ const c = this.c; c.strokeStyle = this.dc; c.lineWidth = Math.max(1, this.lw * dpm); c.setLineDash(this.dash.map(v => v * dpm)); c.beginPath(); c.moveTo(this.X(x1), this.Y(y1)); c.lineTo(this.X(x2), this.Y(y2)); c.stroke(); c.setLineDash([]); }
+    rect(x, y, w, h, st){ const c = this.c; if (st === 'F' || st === 'FD'){ c.fillStyle = this.fc; c.fillRect(this.X(x), this.Y(y), w * dpm, h * dpm); } else { c.strokeStyle = this.dc; c.lineWidth = Math.max(1, this.lw * dpm); c.strokeRect(this.X(x), this.Y(y), w * dpm, h * dpm); } }
+    lines(d, x, y, sc = [1, 1], st, closed){ const c = this.c; c.beginPath(); let cx = x, cy = y; c.moveTo(this.X(cx), this.Y(cy)); d.forEach(([dx, dy]) => { cx += dx * sc[0]; cy += dy * sc[1]; c.lineTo(this.X(cx), this.Y(cy)); }); if (closed) c.closePath(); c.fillStyle = this.fc; c.fill(); }
+    getImageProperties(src){ const i = IMGCACHE.get(src); if (!i) throw new Error('imagem não carregada'); return {width:i.naturalWidth, height:i.naturalHeight, fileType:'PNG'}; }
+    addImage(src, t, x, y, w, h){ const i = IMGCACHE.get(src); if (i) this.c.drawImage(i, this.X(x), this.Y(y), w * dpm, h * dpm); }
+  };
+}
+// canvas → comandos ESC/POS (imagem raster GS v 0, em faixas), com avanço e corte no fim de cada etiqueta
+function escposFromCanvases(pages, cfg){
+  const out = [0x1b, 0x40];
+  pages.forEach(cv => {
+    const w = cv.width, h = cv.height, bw = Math.ceil(w / 8), px = cv.getContext('2d').getImageData(0, 0, w, h).data;
+    for (let y0 = 0; y0 < h; y0 += 128){
+      const rows = Math.min(128, h - y0);
+      out.push(0x1d, 0x76, 0x30, 0, bw & 255, bw >> 8, rows & 255, rows >> 8);
+      for (let y = y0; y < y0 + rows; y++) for (let bx = 0; bx < bw; bx++){ let b = 0; for (let k = 0; k < 8; k++){ const x = bx * 8 + k; if (x < w){ const i = (y * w + x) * 4, lum = px[i] * .299 + px[i + 1] * .587 + px[i + 2] * .114; if (lum < 150) b |= 0x80 >> k; } } out.push(b); }
+    }
+    out.push(0x1b, 0x64, cfg.feed || 3);
+    if (cfg.cut) out.push(0x1d, 0x56, 0x42, 0);
+  });
+  return new Uint8Array(out);
+}
+// envio: USB (WebUSB), porta série/COM (Web Serial, também Bluetooth emparelhado no Windows) ou Bluetooth BLE
+const BLE_SERVICES = ['000018f0-0000-1000-8000-00805f9b34fb', 'e7810a71-73ae-499d-8c15-faa9aef0c3f2', '49535343-fe7d-4ae5-8fa9-9fafd205e455'];
+async function thermalSend(bytes, cfg, ask = false){
+  const chunks = (n, f) => { const a = []; for (let i = 0; i < bytes.length; i += n) a.push(bytes.slice(i, i + n)); return a.reduce((p, c) => p.then(() => f(c)), Promise.resolve()); };
+  if (cfg.via === 'usb'){
+    if (!navigator.usb) throw new Error('Este navegador não suporta USB direto (use Chrome ou Edge).');
+    let dev = !ask && (await navigator.usb.getDevices())[0];
+    if (!dev) dev = await navigator.usb.requestDevice({filters:[]}).catch(async e => { if (e.name === 'NotFoundError') throw new Error('Nenhuma impressora escolhida.'); throw e; });
+    await dev.open(); if (!dev.configuration) await dev.selectConfiguration(1);
+    const itf = dev.configuration.interfaces.find(i => i.alternates.some(a => a.endpoints.some(e => e.direction === 'out'))) || dev.configuration.interfaces[0];
+    try{ await dev.claimInterface(itf.interfaceNumber); }catch(e){ await dev.close().catch(() => {}); throw new Error('O sistema não deixou usar a impressora por USB (no Windows o controlador da impressora bloqueia o acesso). Experimente "Porta série" ou o PDF.'); }
+    const ep = itf.alternates[0].endpoints.find(e => e.direction === 'out');
+    await chunks(16384, c => dev.transferOut(ep.endpointNumber, c));
+    await dev.releaseInterface(itf.interfaceNumber).catch(() => {}); await dev.close().catch(() => {});
+  } else if (cfg.via === 'serial'){
+    if (!navigator.serial) throw new Error('Este navegador não suporta porta série (use Chrome ou Edge no computador).');
+    let port = !ask && (await navigator.serial.getPorts())[0];
+    if (!port) port = await navigator.serial.requestPort().catch(e => { throw new Error('Nenhuma porta escolhida.'); });
+    await port.open({baudRate:+cfg.baud || 9600}).catch(e => { if (!/already open/i.test(e.message)) throw e; });
+    const w = port.writable.getWriter(); await chunks(4096, c => w.write(c)); await w.ready; w.releaseLock(); await port.close().catch(() => {});
+  } else {
+    if (!navigator.bluetooth) throw new Error('Este navegador não suporta Bluetooth (use Chrome no Android ou no computador).');
+    const dev = thermalSend.ble && !ask ? thermalSend.ble : await navigator.bluetooth.requestDevice({acceptAllDevices:true, optionalServices:BLE_SERVICES});
+    thermalSend.ble = dev;
+    const srv = await dev.gatt.connect();
+    let ch = null;
+    for (const su of BLE_SERVICES){ try{ const sv = await srv.getPrimaryService(su); const cs = await sv.getCharacteristics(); ch = cs.find(c => c.properties.writeWithoutResponse || c.properties.write); if (ch) break; }catch(e){} }
+    if (!ch) throw new Error('Esta impressora Bluetooth não tem um serviço de impressão conhecido.');
+    await chunks(180, c => ch.properties.writeWithoutResponse ? ch.writeValueWithoutResponse(c) : ch.writeValue(c));
+  }
+}
+async function thermalPrintLabels(orders, mode, vols, ask){
+  const cfg = thermalCfg(), qr = await ensureQR();
+  await preloadImgs(orders.flatMap(o => (o.items || []).map(i => i.thumb)));
+  const doc = orderLabelsPdf(rasterDocClass(cfg), qr, orders, mode, vols);
+  const bytes = escposFromCanvases(doc.pages, cfg);
+  await thermalSend(bytes, cfg, ask);
+  return doc.pages.length;
+}
+async function thermalTest(){
+  const cfg = thermalCfg(), D = rasterDocClass(cfg), d = new D({format:[80, 34]});
+  pdfSerra(d, 6, 4, 9, [0, 0, 0]); d.setFont('helvetica', 'bold'); d.setFontSize(16); d.setTextColor(0); d.text('Serras3D', 19, 11.5);
+  d.setFont('helvetica', 'normal'); d.setFontSize(9); d.text(pdfT(`Teste de impressão · ${fmtDT(new Date().toISOString())}`), 6, 20); d.text(pdfT(`${cfg.dots} pontos de largura · ${cfg.via === 'usb' ? 'USB' : cfg.via === 'serial' ? 'Porta série' : 'Bluetooth'}`), 6, 25);
+  d.setDrawColor(0); d.setLineWidth(.3); d.line(4, 29, 76, 29);
+  await thermalSend(escposFromCanvases(d.pages, cfg), cfg, true);
+}
+function thermalDlg(){
+  const c = thermalCfg();
+  openDlg('Impressora térmica', `<p style="margin:0">Imprime as etiquetas diretamente, sem PDF, numa impressora térmica ESC/POS (a maioria das de talões e etiquetas de 80 mm). Funciona no <b>Chrome</b> ou no <b>Edge</b>. A escolha fica guardada neste aparelho.</p>
+    <div class="row">${F('th-via', 'Ligação', sel('th-via', [['usb', 'USB (direto)'], ['serial', 'Porta série / COM (USB-série ou Bluetooth emparelhado)'], ['ble', 'Bluetooth (impressoras portáteis)']], c.via))}${F('th-dots', 'Largura do papel', sel('th-dots', [['576', '80 mm (576 pontos)'], ['512', '80 mm (512 pontos)'], ['384', '58 mm (384 pontos)']], String(c.dots)))}</div>
+    <div class="row">${F('th-baud', 'Velocidade (só porta série)', sel('th-baud', ['9600', '19200', '38400', '115200'].map(v => [v, v]), String(c.baud)))}${F('th-feed', 'Avanço no fim (linhas)', inp('th-feed', c.feed, 'number', 'min="0" max="20"'))}<label class="check" style="align-self:end"><input type="checkbox" id="th-cut" ${c.cut ? 'checked' : ''}> Cortar o papel</label></div>
+    <div class="hint" style="line-height:1.5"><b>Qual escolher?</b><br>
+      · <b>Windows:</b> o USB direto quase nunca funciona, porque o controlador da impressora fica com ela. Use <b>Porta série</b> se a impressora aparecer como porta COM (muitas USB-série e as Bluetooth emparelhadas aparecem). Se não aparecer, continue a usar o PDF.<br>
+      · <b>Mac, Linux e Android (Chrome):</b> USB direto costuma funcionar; no Android liga-se com um cabo OTG.<br>
+      · <b>Bluetooth:</b> para impressoras portáteis BLE; no Android e no computador com Chrome. iPhone/iPad não permitem.</div>`,
+  {submit:'Guardar', extra:'<div class="actions"><button type="button" class="btn" data-act="th-test">Guardar e imprimir teste</button></div>', handler: () => { saveThermal(readTh()); closeDlg(); toast('Impressora térmica guardada neste aparelho.'); }});
+  function readTh(){ return {via:val('th-via'), dots:+val('th-dots'), baud:+val('th-baud'), feed:Math.max(0, Math.round(numv('th-feed'))), cut:$('#th-cut').checked, dpm:8}; }
+  thermalDlg.read = readTh;
+}
 /* ---------- etiquetas das encomendas em papel térmico de 80 mm (identificar as peças prontas) ---------- */
 const orderUrl = o => location.origin + location.pathname + '#encomenda=' + encodeURIComponent(o.id);
 function orderLabelsDlg(only){
@@ -2208,7 +2310,7 @@ function orderLabelsDlg(only){
     <div class="row">${F('ol-mode', 'Tipo de etiqueta', sel('ol-mode', [['enc', 'Uma por encomenda, com a lista de peças'], ['peca', 'Uma por peça (cada linha da encomenda)']], 'enc'))}<div class="field" id="ol-vol-w"><label for="ol-vol">Volumes por encomenda</label>${inp('ol-vol', 1, 'number', 'min="1" max="20" step="1"')}<span class="hint">Imprime "Volume 1 de 2", "2 de 2"…</span></div></div>
     ${only ? `<input type="checkbox" data-ol="${only}" checked hidden>` : `<div class="lb-list">${list.map(({o, s}) => `<label class="check"><input type="checkbox" data-ol="${o.id}" ${s.status === 'pronta' ? 'checked' : ''}> <b class="mono">${esc(o.number)}</b> ${esc(clientName(o) || 'Sem cliente')} <span class="pill ${OSTATUS[s.status][1]}">${OSTATUS[s.status][0]}</span></label>`).join('')}</div>`}
     <p class="muted" id="ol-out" style="margin:0"></p>`,
-  {wide:!only, submit:'Gerar PDF', input: () => {
+  {wide:!only, submit:'Gerar PDF', extra:`<div class="actions"><button type="button" class="btn" data-act="th-setup">Configurar impressora…</button><button type="button" class="btn" data-act="ol-thermal">Imprimir na térmica</button></div>`, input: () => {
     $('#ol-vol-w').hidden = val('ol-mode') !== 'enc';
     const os = [...document.querySelectorAll('[data-ol]:checked')].map(i => S.orders.find(o => o.id === i.dataset.ol)).filter(Boolean);
     const n = val('ol-mode') === 'enc' ? os.length * Math.max(1, Math.round(numv('ol-vol'))) : os.reduce((a, o) => a + (o.items || []).length, 0);
@@ -3160,6 +3262,14 @@ document.addEventListener('click', async e => {
         await markReminded(q, via); closeDlg(); toast(via === 'copia' ? 'Mensagem copiada. Lembrete registado.' : 'Lembrete registado.'); render(); break; }
       case 'rm-snooze': { const q = find('quotes'); await put('quotes', {...q, snoozeUntil:addDaysStr(today(), 3)}); closeDlg(); toast('Aviso adiado 3 dias.'); render(); break; }
       case 'rm-lost': { const q = find('quotes'); await put('quotes', {...q, status:'recusado'}); closeDlg(); toast(`Orçamento ${q.number} marcado como recusado.`); render(); break; }
+      case 'th-setup': thermalDlg(); break;
+      case 'th-test': { const c = thermalDlg.read(); saveThermal(c); b.disabled = true; try{ await thermalTest(); toast('Teste enviado para a impressora.'); }catch(e){ toast(e.message || String(e)); } finally{ b.disabled = false; } break; }
+      case 'ol-thermal': { const os = [...document.querySelectorAll('[data-ol]:checked')].map(i => S.orders.find(o => o.id === i.dataset.ol)).filter(Boolean);
+        if (!os.length){ toast('Escolha pelo menos uma encomenda.'); break; }
+        b.disabled = true; b.textContent = 'A imprimir…';
+        try{ const n = await thermalPrintLabels(os, val('ol-mode'), Math.min(20, Math.max(1, Math.round(numv('ol-vol')))), false); toast(`${n} etiqueta${n === 1 ? '' : 's'} enviada${n === 1 ? '' : 's'} para a impressora.`); }
+        catch(e){ console.error(e); toast((e.message || String(e)) + ' Pode configurar a impressora ou usar o PDF.'); }
+        finally{ b.disabled = false; b.textContent = 'Imprimir na térmica'; } break; }
       case 'use-eta': { $('#q-delivery').value = b.dataset.v; onInput && onInput(); break; }
       case 'pt-sugg': { $('#pt-sell').value = r2(partCalc({...partForm.read(), price:null}).price).toFixed(2); onInput && onInput(); break; }
       case 'file-get': fileGet(FILESV[b.dataset.px][+b.dataset.i]); break;
