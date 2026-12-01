@@ -232,3 +232,21 @@ create policy "ficheiros: membros alteram" on storage.objects for update to auth
   with check (bucket_id = 'ficheiros' and private.is_member(private.ws_of_path(name)));
 create policy "ficheiros: membros apagam" on storage.objects for delete to authenticated
   using (bucket_id = 'ficheiros' and private.is_member(private.ws_of_path(name)));
+
+-- ---------------------------------------------------------------
+-- Página pública da encomenda (#pedido=TOKEN) e encomenda criada no servidor ao aceitar o orçamento (01/12/2026)
+-- A app guarda em quotes.data.share.orderDraft o rascunho da encomenda; quote_accept insere-a (id 'o_<id do orçamento>').
+-- Ver a definição completa aplicada na migração "order_public_and_server_order".
+-- ---------------------------------------------------------------
+create index if not exists docs_order_share_token on public.docs (((data->'share'->>'token'))) where collection = 'orders';
+
+create or replace function public.order_public(p_token text) returns jsonb
+language plpgsql stable security definer set search_path = '' as $$
+declare d jsonb;
+begin
+  if p_token is null or length(p_token) < 16 then return null; end if;
+  select data into d from public.docs where collection = 'orders' and data->'share'->>'token' = p_token limit 1;
+  if d is null then return null; end if;
+  return jsonb_build_object('snap', d->'share'->'snap');
+end $$;
+grant execute on function public.order_public(text) to anon, authenticated;

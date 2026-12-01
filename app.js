@@ -21,8 +21,8 @@ const DEF = {company:'Serras3D', docStyle:'serras3d', remindDays:5, kwh:0.16, la
   matPrices:{PLA:20, PETG:22, ABS:22, ASA:28, TPU:30, Resina:35},
   cNif:'', cAddress:'', cPhone:'', cEmail:'', cWeb:'', cIban:'', logo:'', pdfColor:'#B26A12',
   cond:'Preços em euros, com IVA incluído.'};
-const COLS = ['spools','printers','maint','jobs','quotes','clients','parts','orders','plan','purchases','stock'];
-const S = {spools:[], printers:[], maint:[], jobs:[], quotes:[], clients:[], parts:[], orders:[], plan:[], purchases:[], stock:[], settings:cp(DEF)};
+const COLS = ['spools','printers','maint','jobs','quotes','clients','parts','orders','plan','purchases','stock','fstock','sales'];
+const S = {spools:[], printers:[], maint:[], jobs:[], quotes:[], clients:[], parts:[], orders:[], plan:[], purchases:[], stock:[], fstock:[], sales:[], settings:cp(DEF)};
 const QSTATUS = {rascunho:['Rascunho',''], enviado:['Enviado','info'], aceite:['Aceite','ok'], recusado:['Recusado','bad']};
 const DEFAULT_TASKS = [['Limpeza da base e bico', 50, 'h'], ['Lubrificação dos eixos', 200, 'h'], ['Verificar tensão das correias', 300, 'h'], ['Troca de bico', 500, 'hd', 180], ['Limpeza geral e aperto de parafusos', 30, 'd']];
 
@@ -106,6 +106,7 @@ function subscribe(){
       if (!row || (row.workspace_id && row.workspace_id !== WS)) return;
       applyRow(row.collection, row.id, p.eventType === 'DELETE' ? null : row.data); saveCache(); scheduleRender();
       if (row.collection === 'quotes' && p.eventType !== 'DELETE') setTimeout(autoOrders, 300);
+      if (['orders', 'jobs', 'plan'].includes(row.collection)) syncOrderShares();
     })
     .subscribe(status => { if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') setTimeout(subscribe, 5000); });
 }
@@ -301,7 +302,7 @@ async function runSession(){
     WS = data.workspace_id; ROLE = data.role || 'membro';
     localStorage.setItem('g3d-ws-' + ME.id, WS);
     if (!loaded) loadCache();
-    await refetch(); loaded = true; subscribe(); render(); setTimeout(assignSerials, 500); setTimeout(autoOrders, 800);
+    await refetch(); loaded = true; subscribe(); render(); setTimeout(assignSerials, 500); setTimeout(autoOrders, 800); syncOrderShares();
   }catch(err){
     if (loaded){ online = false; render(); toast('Sem ligação: a mostrar os dados guardados neste aparelho.'); }
     else { $('#view').innerHTML = `<div class="empty"><b>Não foi possível ligar ao servidor.</b><span>${esc(err.message || '')}</span><button class="btn" onclick="location.reload()">Tentar de novo</button></div>`; }
@@ -368,6 +369,8 @@ async function init(){
   sb = window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseAnonKey, {auth:{persistSession:true, autoRefreshToken:true, detectSessionInUrl:true}});
   const pub = /^#orcamento=([\w-]{16,})$/.exec(location.hash);
   if (pub){ publicQuote(pub[1]); return; }
+  const pubo = /^#pedido=([\w-]{16,})$/.exec(location.hash);
+  if (pubo){ publicOrder(pubo[1]); return; }
   sb.auth.onAuthStateChange((event) => {
     if (event === 'PASSWORD_RECOVERY') showAuth('newpass', 'Escolha uma nova palavra-passe.');
     if (event === 'SIGNED_IN' && !WS) startSession();
@@ -501,6 +504,9 @@ function expandArt(p, compFils, qty = 1){
       compFils ? compFils(pp, (+c.qty || 1) * qty) : filsOf(pp)); }).filter(Boolean);
   return {kind:'artigo', partId:p.id, desc:p.name, ref:p.ref || '', thumb:p.thumb || '', comps, mats:cp(p.mats || []), steps:cp(p.steps || []), costs:cp(p.costs || []), fixedPrice:p.fixedPrice ?? null, vatRate:p.vatRate ?? null};
 }
+// variantes de cor de um artigo: [{id, name, note}] (note = cores por peça, para quem imprime)
+const variantsOf = p => (p && p.variants || []).filter(v => v && v.name);
+const vdesc = it => (it.desc || 'Artigo') + (it.variant && it.variant.name ? ' — ' + it.variant.name : '');
 // preço definido no catálogo: peça (price) ou artigo com preço fixo (fixedPrice); no orçamento só o desconto o altera
 const fixedOf = it => isArt(it) ? it.fixedPrice : it.price;
 const hasFixed = it => { const v = fixedOf(it); return v != null && v !== ''; };
@@ -614,6 +620,9 @@ function alerts(){
     if (age === null || age > 7) out.push({cls:age === null || age > 14 ? 'warn' : 'info', title:'Cópia de segurança dos dados', sub:age === null ? 'Ainda não descarregou nenhuma cópia' : `A última cópia foi há ${age} dias`, href:'#definicoes'});
   }
   S.purchases.filter(p => p.status !== 'recebida' && p.date && p.date <= addDaysStr(today(), -7)).forEach(p => out.push({cls:'info', title:`Compra ${p.number} por receber`, sub:`${p.supplier || 'Sem fornecedor'} · encomendada a ${fmtDate(p.date)}`, href:'#compras'}));
+  stockRows().filter(r => r.low).forEach(r => out.push({cls:'warn', title:`Stock baixo: ${r.name}`, sub:`${r.qty} em stock${r.prod ? ` + ${r.prod} em produção` : ''} · mínimo ${r.min}`, href:'#stock', act:'restock', id:r.p.id, btn:`Repor ${r.need}`, extra:`data-v="${r.vid}" data-n="${r.need}"`}));
+  stockOrders().filter(o => orderState(o).status === 'pronta').forEach(o => out.push({cls:'info', title:`${o.number} pronta: dar entrada no stock`, sub:(o.items || []).map(i => `${i.qty} × ${i.desc}`).join(', '), href:'#stock', act:'stock-in', id:o.id, btn:'Dar entrada'}));
+  S.orders.filter(o => !o.stock && !o.closed && orderState(o).status === 'pronta' && !(o.notices || []).some(n => n.kind === 'pronta' || n.kind === 'enviada')).forEach(o => out.push({cls:'info', title:`Encomenda ${o.number} pronta · ${clientName(o) || 'sem cliente'}`, sub:'Ainda não avisou o cliente.', href:'#encomendas', act:'notify-order', id:o.id, btn:'Avisar'}));
   const lateLim = Date.now() - 30 * 60e3;
   S.plan.filter(p => p.status === 'planeada' && p.start && new Date(p.start) < lateLim).forEach(p => out.push({cls:'warn', title:`Impressão atrasada: ${p.desc}`, sub:`Devia ter começado ${fmtDT(p.start)} · ${(S.printers.find(x => x.id === p.printerId) || {}).name || ''}`, href:'#producao'}));
   const rank = {bad:0, warn:1, info:2};
@@ -632,14 +641,16 @@ const ICONS = {
   compras:'<path d="M3 4h2l2.4 11.2a2 2 0 0 0 2 1.6h7.7a2 2 0 0 0 2-1.5L21 8H6"/><circle cx="10" cy="20.5" r="1.3"/><circle cx="17" cy="20.5" r="1.3"/>',
   pecas:'<path d="M12 2 3 7v10l9 5 9-5V7z"/><path d="M3 7l9 5 9-5M12 12v10"/>',
   clientes:'<circle cx="9" cy="8" r="4"/><path d="M2 21c0-4 3-6 7-6s7 2 7 6M16 4a4 4 0 0 1 0 8M22 21c0-3-2-5-4-5.6"/>',
+  venda:'<path d="M4 4h16v4H4zM5 8v12h14V8M9 12h6"/>',
+  stock:'<path d="M3 21V9l9-6 9 6v12"/><path d="M7 21v-6h10v6M7 18h10"/>',
   definicoes:'<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/>'
 };
-const VIEWS = [['painel','Painel'],['orcamentos','Orçamentos'],['encomendas','Encomendas'],['producao','Produção'],['pecas','Peças'],['clientes','Clientes'],['bobines','Bobines'],['compras','Compras'],['manutencao','Impressoras'],['relatorios','Relatórios'],['definicoes','Definições']];
+const VIEWS = [['painel','Painel'],['orcamentos','Orçamentos'],['encomendas','Encomendas'],['venda','Venda rápida'],['producao','Produção'],['pecas','Peças'],['stock','Artigos prontos'],['clientes','Clientes'],['bobines','Bobines'],['compras','Compras'],['manutencao','Impressoras'],['relatorios','Relatórios'],['definicoes','Definições']];
 const current = () => { const h = location.hash.slice(1); return VIEWS.some(v => v[0] === h) ? h : 'painel'; };
 
 function renderNav(){
   const v = current(), a = loaded ? alerts() : [];
-  const cnt = {bobines: a.filter(x => x.href === '#bobines').length, manutencao: a.filter(x => x.href === '#manutencao').length, encomendas: a.filter(x => x.href === '#encomendas' && x.cls !== 'info').length, producao: a.filter(x => x.href === '#producao').length, compras: a.filter(x => x.href === '#compras' && x.cls !== 'info').length, definicoes: a.filter(x => x.href === '#definicoes' && x.cls !== 'info').length};
+  const cnt = {bobines: a.filter(x => x.href === '#bobines').length, manutencao: a.filter(x => x.href === '#manutencao').length, encomendas: a.filter(x => x.href === '#encomendas' && x.cls !== 'info').length, producao: a.filter(x => x.href === '#producao').length, stock: a.filter(x => x.href === '#stock' && x.cls !== 'info').length, compras: a.filter(x => x.href === '#compras' && x.cls !== 'info').length, definicoes: a.filter(x => x.href === '#definicoes' && x.cls !== 'info').length};
   $('#nav').innerHTML = VIEWS.map(([k, l]) => `<a href="#${k}" ${k === v ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICONS[k]}</svg>${l}${cnt[k] ? `<span class="count">${cnt[k]}</span>` : ''}</a>`).join('');
   $('#storeNote').innerHTML = ME ? `<span class="who">${esc(ME.email)}</span><span class="conn ${online ? 'on' : 'off'}">${online ? 'Ligado' : 'Sem ligação'}</span><button type="button" class="linkbtn2" data-act="logout">Terminar sessão</button>` : '';
 }
@@ -653,7 +664,7 @@ function render(){
   const dl = /^#bobine=(.+)$/.exec(location.hash);
   if (dl){ history.replaceState(null, '', '#bobines'); renderNav(); const sp = S.spools.find(x => x.id === decodeURIComponent(dl[1])); setTimeout(() => sp ? spoolDlg(sp) : toast('Esta bobine já não existe.'), 0); }
   const v = current();
-  const html = ({painel:vPainel, orcamentos:vQuotes, encomendas:vOrders, producao:vProduction, pecas:vParts, clientes:vClients, bobines:vSpools, compras:vPurchases, manutencao:vPrinters, relatorios:vReports, definicoes:vSettings})[v]();
+  const html = ({painel:vPainel, orcamentos:vQuotes, encomendas:vOrders, venda:vSale, stock:vStock, producao:vProduction, pecas:vParts, clientes:vClients, bobines:vSpools, compras:vPurchases, manutencao:vPrinters, relatorios:vReports, definicoes:vSettings})[v]();
   const banner = online ? '' : '<div class="banner">Sem ligação à internet. Está a ver os dados guardados neste aparelho; as alterações só são possíveis com ligação.</div>';
   $('#view').innerHTML = banner + html;
   if (v === 'definicoes') renderTeam();
@@ -683,7 +694,7 @@ function vPainel(){
     ${kpiRow(s)}
     <div class="cols">
       <section class="panel"><div class="panel-h"><h2>Requer atenção</h2><span class="muted">${a.length} ${a.length === 1 ? 'item' : 'itens'}</span></div>
-        ${a.length ? `<ul class="alerts">${a.map(x => `<li><span class="pill ${x.cls}">${x.cls === 'bad' ? 'Urgente' : x.cls === 'warn' ? 'Em breve' : 'Pendente'}</span><div class="txt">${esc(x.title)}<small>${esc(x.sub)}</small></div>${x.act ? `<button class="btn ghost sm" data-act="${x.act}" data-id="${x.id}">${x.btn || 'Ver'}</button>` : `<a class="btn ghost sm" href="${x.href}">Ver</a>`}</li>`).join('')}</ul>` : '<div class="empty">Tudo em dia: sem bobines em falta nem manutenções por fazer.</div>'}
+        ${a.length ? `<ul class="alerts">${a.map(x => `<li><span class="pill ${x.cls}">${x.cls === 'bad' ? 'Urgente' : x.cls === 'warn' ? 'Em breve' : 'Pendente'}</span><div class="txt">${esc(x.title)}<small>${esc(x.sub)}</small></div>${x.act ? `<button class="btn ghost sm" data-act="${x.act}" data-id="${x.id}" ${x.extra || ''}>${x.btn || 'Ver'}</button>` : `<a class="btn ghost sm" href="${x.href}">Ver</a>`}</li>`).join('')}</ul>` : '<div class="empty">Tudo em dia: sem bobines em falta nem manutenções por fazer.</div>'}
       </section>
       <section class="panel"><div class="panel-h"><h2>Últimas impressões</h2><a class="btn ghost sm" href="#relatorios">Relatórios</a></div>
         ${recent.length ? `<ul class="alerts">${recent.map(j => `<li><span class="pill ${j.result === 'sucesso' ? 'ok' : 'bad'}">${j.result === 'sucesso' ? 'OK' : 'Falha'}</span><div class="txt">${esc(j.name)}<small>${fmtDate(j.date)} · ${hm(j.hours)} · ${num(j.grams)} g</small></div></li>`).join('')}</ul>` : '<div class="empty">Ainda não registou impressões.</div>'}
@@ -773,7 +784,8 @@ function vReports(){
       ${jobs.map(j => `<tr><td>${fmtDate(j.date)}</td><td>${esc(j.name)}${j.notes ? `<br><small class="muted">${esc(j.notes)}</small>` : ''}</td><td>${esc(clientName(j) || '—')}</td><td>${esc(pn(j.printerId))}</td><td>${usesOf(j).map(u => `<span class="usel">${swatch(spoolHex(u.spoolId))}${esc(sn(u.spoolId) || 'Sem bobine')}${usesOf(j).length > 1 ? ` <small class="muted num">${num(u.grams)} g</small>` : ''}</span>`).join('') || '—'}</td><td class="r num">${num(sumG(usesOf(j)))}</td><td class="r num">${hm(j.hours)}</td><td><span class="pill ${j.result === 'sucesso' ? 'ok' : 'bad'}">${j.result === 'sucesso' ? 'Sucesso' : 'Falha'}</span>${j.result === 'falha' && j.reason ? `<br><small class="muted">${esc(j.reason)}</small>` : ''}</td><td class="r" style="white-space:nowrap"><button class="btn ghost sm" data-act="edit-job" data-id="${j.id}">Editar</button><button class="btn ghost sm danger" data-act="del" data-col="jobs" data-id="${j.id}">Eliminar</button></td></tr>`).join('')}
     </tbody></table></div>` : '<div class="empty">Sem impressões registadas neste período.<button class="btn" data-act="new-job">Registar impressão</button></div>'}
     ${profitTable(st.month)}
-    ${profitByPanels()}`;
+    ${profitByPanels()}
+    ${salesPanel()}`;
 }
 
 function libRow(m = {}){
@@ -967,7 +979,9 @@ function nextNumber(list, prefix){
   return `${prefix}-${y}-${String((n.length ? Math.max(...n) : 0) + 1).padStart(3, '0')}`;
 }
 // unidades a imprimir: as peças, e cada peça dos artigos compostos (× artigos)
-const prodUnits = o => (o.items || []).flatMap(it => isArt(it) ? (it.comps || []).map(c => ({...c, id:it.id + '_' + c.id, parentId:it.id, desc:`${c.desc} · ${it.desc}`, qty:(+c.qty || 0) * (+it.qty || 0)})) : [it]);
+// (as unidades já tiradas do stock de artigos prontos, o.fromStock[linha], não se imprimem)
+const lineNeed = (o, it) => Math.max(0, (+it.qty || 0) - (+((o.fromStock || {})[it.id]) || 0));
+const prodUnits = o => (o.items || []).flatMap(it => isArt(it) ? (it.comps || []).map(c => ({...c, id:it.id + '_' + c.id, parentId:it.id, desc:`${c.desc} · ${it.desc}`, qty:(+c.qty || 0) * lineNeed(o, it), variant:it.variant || null})) : [{...it, qty:lineNeed(o, it)}]);
 // passos acompanhados na encomenda: os das peças de cada artigo + os do artigo (sem passos = "Montagem")
 function trackSteps(it){
   if (!isArt(it)) return cp(it.steps || []);
@@ -984,13 +998,14 @@ function orderState(o){
   const sum = k => items.reduce((a, i) => a + i[k], 0);
   const total = items.reduce((a, i) => a + (+i.qty || 0), 0), done = items.reduce((a, i) => a + Math.min(i.done, +i.qty || 0), 0);
   const planned = sum('planned'), toPlan = sum('toPlan');
-  const fin = (o.items || []).filter(it => (it.steps || []).length).map(it => {
+  const fin = (o.items || []).filter(it => (it.steps || []).length && lineNeed(o, it) > 0).map(it => {
     const us = items.filter(u => u.id === it.id || u.parentId === it.id), sd = it.stepsDone || {};
     const nDone = it.steps.filter(t => sd[t.id]).length;
     return {it, printed:us.every(u => u.done >= (+u.qty || 0)), nDone, n:it.steps.length, complete:nDone === it.steps.length};
   });
   const finOk = fin.every(f => f.complete), printedAll = done >= total;
-  const status = o.closed || ((total || fin.length) && printedAll ? (finOk ? 'pronta' : 'acabamento') : (done > 0 || items.some(i => i.printing) || fin.some(f => f.nDone)) ? 'em_producao' : planned > 0 ? 'planeada' : 'pendente');
+  const allStock = (o.items || []).length > 0 && (o.items || []).every(it => lineNeed(o, it) === 0);
+  const status = o.closed || (allStock ? 'pronta' : null) || ((total || fin.length) && printedAll ? (finOk ? 'pronta' : 'acabamento') : (done > 0 || items.some(i => i.printing) || fin.some(f => f.nDone)) ? 'em_producao' : planned > 0 ? 'planeada' : 'pendente');
   const open = !['pronta', 'entregue', 'cancelada'].includes(status);
   return {items, fin, total, done, planned, toPlan, status, open, late: open && o.due && o.due < today(), pct: total ? done / total : 0};
 }
@@ -1020,12 +1035,14 @@ function orderFromQuote(q, id = uid()){
   const o = {id, number:nextNumber(S.orders, 'ENC'), quoteId:q.id, quoteNumber:q.number, clientId:q.clientId || '', client:clientName(q), date:today(),
     due: addBusinessDays(today(), +q.deliveryDays || 0), closed:'', notes:q.notes || '', total:c.total, net:c.net, plannedCost:r2(c.cost), plannedProfit:r2(c.profit), payAdj:paySplit(q, c.total).pAdj, printerId:q.printerId || '',
     items:(q.items || []).map(it => isArt(it)
-      ? {id:it.id, partId:it.partId || '', kind:'artigo', desc:it.desc, ref:it.ref || '', qty:+it.qty || 1, thumb:it.thumb || '', mats:cp(it.mats || []), steps:trackSteps(it), stepsDone:{},
+      ? {id:it.id, partId:it.partId || '', kind:'artigo', desc:vdesc(it), ...(it.variant ? {variant:cp(it.variant)} : {}), ref:it.ref || '', qty:+it.qty || 1, thumb:it.thumb || '', mats:cp(it.mats || []), steps:trackSteps(it), stepsDone:{},
          comps:(it.comps || []).map(c => withFils({id:c.id, partId:c.partId || '', desc:c.desc, ref:c.ref || '', qty:+c.qty || 1, hours:+c.hours || 0, mats:cp(c.mats || []), thumb:(S.parts.find(x => x.id === c.partId) || {}).thumb || ''}, filsOf(c)))}
       : withFils({id:it.id, partId:it.partId || '', desc:it.desc, ref:it.ref || '', hours:+it.hours || 0, qty:+it.qty || 1, mats:cp(it.mats || []), steps:trackSteps(it), stepsDone:{}, thumb:it.thumb || ''}, filsOf(it))), packs:cp(settings().packs || [])};
   if (JSON.stringify(o).length > 200000) o.items.forEach(it => { it.thumb = ''; (it.comps || []).forEach(c => { c.thumb = ''; }); });
   return o;
 }
+// rascunho da encomenda guardado no orçamento partilhado: o servidor cria a encomenda no momento em que o cliente aceita
+function orderDraftOf(q){ const o = orderFromQuote(q, 'o_' + q.id); delete o.number; delete o.date; delete o.due; return o; }
 async function convertQuote(q){
   const ex = orderOf(q); if (ex){ orderForm(ex); return; }
   if (!(q.items || []).length){ toast('O orçamento não tem peças.'); return; }
@@ -1093,7 +1110,7 @@ function orderResult(o){
 const PROF_PER = {mes:'Este mês', '3m':'Últimos 3 meses', ano:'Este ano', tudo:'Tudo'};
 function profitBreakdown(per){
   const t = today(), from = per === 'mes' ? t.slice(0, 7) + '-01' : per === '3m' ? addDaysStr(t, -91) : per === 'ano' ? t.slice(0, 4) + '-01-01' : '';
-  const orders = S.orders.filter(o => o.closed !== 'cancelada' && (!from || (o.date || '') >= from));
+  const orders = S.orders.filter(o => !o.stock && o.closed !== 'cancelada' && (!from || (o.date || '') >= from));
   const arts = {}, cls = {};
   orders.forEach(o => {
     const pf = orderProfit(o), q = S.quotes.find(x => x.id === o.quoteId), c = q ? calcQuote(q) : null;
@@ -1106,14 +1123,20 @@ function profitBreakdown(per){
     (q.items || []).forEach((it, i) => add(it.partId || 'l_' + it.desc, it.desc || 'Artigo', +it.qty || 0, lrev[i], pf.cost * c.lines[i].cost / sumCost));
     const rest = pf.revenue - sumRev; if (Math.abs(rest) > .004) add('__extra', 'Portes, urgência e extras', 0, rest, 0);
   });
-  return {orders, arts:Object.values(arts).map(a => ({...a, profit:a.rev - a.cost})).sort((a, b) => b.profit - a.profit), cls:Object.values(cls).sort((a, b) => b.profit - a.profit)};
+  const sales = S.sales.filter(x => !from || x.date >= from);
+  if (sales.length){ const sb_ = cls.__sales = {name:'Venda rápida (feiras)', id:'', n:0, rev:0, cost:0, profit:0, debt:0};
+    sales.forEach(x => { const f = x.gross ? x.total / x.gross : 1; sb_.n++;
+      x.lines.forEach(l => { const rev = l.price * l.qty * f / (1 + (+l.vatRate || 0) / 100), cost = (+l.cost || 0) * l.qty; sb_.rev += rev; sb_.cost += cost;
+        const k = l.partId || 'l_' + l.desc, a = arts[k] = arts[k] || {name:(S.parts.find(p => p.id === l.partId) || {}).name || l.desc, units:0, rev:0, cost:0, n:0}; a.units += l.qty; a.rev += rev; a.cost += cost; a.n++; }); });
+    sb_.profit = sb_.rev - sb_.cost; }
+  return {orders, sales, arts:Object.values(arts).map(a => ({...a, profit:a.rev - a.cost})).sort((a, b) => b.profit - a.profit), cls:Object.values(cls).sort((a, b) => b.profit - a.profit)};
 }
 function profitByPanels(){
   const per = st.profPer || 'ano', k = profitBreakdown(per), pc = (p, r) => r ? pctTxt(r2(p / r * 100)) : '—';
   const chips = Object.entries(PROF_PER).map(([v, l]) => `<button class="chip" data-act="filter" data-k="profPer" data-v="${v}" aria-pressed="${per === v}">${l}</button>`).join('');
   const neg = v => v < 0 ? 'neg-txt' : '';
-  return `<div class="panel-h"><div><h2>Lucro por artigo e por cliente</h2><small class="muted">${k.orders.length} encomenda${k.orders.length === 1 ? '' : 's'} (pela data da encomenda). Valores sem IVA; lucro real quando já há impressões registadas, senão o previsto.</small></div><div class="chips">${chips}</div></div>
-    ${k.orders.length ? `<div class="prof-grid">
+  return `<div class="panel-h"><div><h2>Lucro por artigo e por cliente</h2><small class="muted">${k.orders.length} encomenda${k.orders.length === 1 ? '' : 's'}${k.sales.length ? ` e ${k.sales.length} venda${k.sales.length === 1 ? '' : 's'} rápida${k.sales.length === 1 ? '' : 's'}` : ''} (pela data). Valores sem IVA; lucro real quando já há impressões registadas, senão o previsto.</small></div><div class="chips">${chips}</div></div>
+    ${k.orders.length || k.sales.length ? `<div class="prof-grid">
       <section class="panel"><h3>Por artigo</h3><div class="tbl-wrap"><table><thead><tr><th>Artigo</th><th class="r">Un.</th><th class="r">Faturado</th><th class="r">Lucro</th><th class="r">Margem</th><th class="r">Lucro/un.</th></tr></thead><tbody>
         ${k.arts.map(a => `<tr><td>${esc(a.name)}</td><td class="r num">${a.units || '—'}</td><td class="r num">${eur(a.rev)}</td><td class="r num ${neg(a.profit)}"><b>${eur(a.profit)}</b></td><td class="r num">${pc(a.profit, a.rev)}</td><td class="r num">${a.units ? eur(a.profit / a.units) : '—'}</td></tr>`).join('')}
       </tbody></table></div></section>
@@ -1123,7 +1146,7 @@ function profitByPanels(){
 }
 function profitTable(month){
   const ids = new Set(S.jobs.filter(j => j.orderId && monthOf(j.date) === month).map(j => j.orderId));
-  const list = S.orders.filter(o => ids.has(o.id)).map(o => ({o, r:orderResult(o), m:orderMoney(o)})).sort((a, b) => a.r.margin - b.r.margin);
+  const list = S.orders.filter(o => ids.has(o.id) && !o.stock).map(o => ({o, r:orderResult(o), m:orderMoney(o)})).sort((a, b) => a.r.margin - b.r.margin);
   if (!list.length) return '';
   const t = list.reduce((a, x) => ({rev:a.rev + x.r.revenue, cost:a.cost + x.r.cost, profit:a.profit + x.r.profit, planned:a.planned + (x.r.planned || 0)}), {rev:0, cost:0, profit:0, planned:0});
   return `<section class="panel"><div class="panel-h"><h2>Lucro por encomenda</h2><span class="muted">encomendas com impressões em ${new Date(month + '-15').toLocaleDateString('pt-PT', {month:'long', year:'numeric'})}</span></div>
@@ -1188,11 +1211,15 @@ function orderForm(o){
   openDlg(`Encomenda ${o.number}`, `
     <div class="ostrip"><div><span class="eyebrow">Cliente</span><b>${esc(clientName(o) || '—')}</b></div><div><span class="eyebrow">Orçamento</span><b class="mono">${esc(o.quoteNumber || '—')}</b></div><div><span class="eyebrow">Total</span><b class="num">${eur(o.total)}</b></div><div><span class="eyebrow">Pagamento</span><b class="num" style="font-size:.85rem">${(() => { const ps = paySplit(o, +o.total || 0); return ps.pAdj >= 100 ? 'Tudo na adjudicação' : ps.pAdj <= 0 ? 'Tudo na entrega' : `${eur(ps.adj)} adjudicação · ${eur(ps.ent)} entrega`; })()}</b></div><div><span class="eyebrow">Estado</span><span class="pill ${sc}">${sl}</span>${stt.late ? ' <span class="pill bad">Atrasada</span>' : ''}</div></div>
     <div class="row">${F('o-date', 'Data da encomenda', inp('o-date', o.date, 'date'))}${F('o-due', 'Prazo de entrega', inp('o-due', o.due, 'date'))}${F('o-closed', 'Estado', sel('o-closed', [['', 'Automático (pela produção)'], ['entregue', 'Entregue ao cliente'], ['cancelada', 'Cancelada']], o.closed || ''))}</div>
-    <div class="tbl-wrap"><table><thead><tr><th></th><th>Peça</th><th class="r">Qtd.</th><th class="r">Feitas</th><th class="r">Planeadas</th><th class="r">Por planear</th><th style="width:120px">Progresso</th></tr></thead><tbody>
-      ${stt.items.map(i => `<tr><td style="width:48px">${thumbImg(i.thumb, 36)}</td><td>${esc(i.desc)}${i.ref ? ` <small class="muted mono">${esc(i.ref)}</small>` : ''}<br><small class="muted">${filsOf(i).length > 1 ? filsOf(i).map(f => swatch(matHex(f.mat) || f.hex)).join('') + ' ' : ''}${esc(filsText(i))}</small></td><td class="r num">${i.qty}</td><td class="r num">${i.done}</td><td class="r num">${i.planned}</td><td class="r num">${i.toPlan ? `<b>${i.toPlan}</b>` : '0'}</td><td><div class="bar"><i class="${i.done >= i.qty ? '' : 'info'}" style="width:${Math.min(100, i.done / (i.qty || 1) * 100)}%"></i></div></td></tr>`).join('')}
-    </tbody></table></div>
+    ${stt.items.some(i => +i.qty > 0) ? '' : '<!--'}<div class="tbl-wrap"><table><thead><tr><th></th><th>Peça</th><th class="r">Qtd.</th><th class="r">Feitas</th><th class="r">Planeadas</th><th class="r">Por planear</th><th style="width:120px">Progresso</th></tr></thead><tbody>
+      ${stt.items.filter(i => +i.qty > 0).map(i => `<tr><td style="width:48px">${thumbImg(i.thumb, 36)}</td><td>${esc(i.desc)}${i.ref ? ` <small class="muted mono">${esc(i.ref)}</small>` : ''}<br><small class="muted">${filsOf(i).length > 1 ? filsOf(i).map(f => swatch(matHex(f.mat) || f.hex)).join('') + ' ' : ''}${esc(filsText(i))}</small></td><td class="r num">${i.qty}</td><td class="r num">${i.done}</td><td class="r num">${i.planned}</td><td class="r num">${i.toPlan ? `<b>${i.toPlan}</b>` : '0'}</td><td><div class="bar"><i class="${i.done >= i.qty ? '' : 'info'}" style="width:${Math.min(100, i.done / (i.qty || 1) * 100)}%"></i></div></td></tr>`).join('')}
+    </tbody></table></div>${stt.items.some(i => +i.qty > 0) ? '' : '-->'}
+    ${stockLinesHtml(o)}
     ${stt.fin.length ? `<h3>Acabamento e montagem</h3>${finHtml(o, stt)}` : ''}
-    <div class="cols">${moneyPanel(o)}${resultPanel(o)}</div>
+    ${o.stock ? `<div class="${o.stockIn ? 'okbox' : 'hint'}">${o.stockIn ? `Ordem de produção para stock: deu entrada no stock a ${fmtDate(o.deliveredAt)}.` : stt.status === 'pronta' ? `Tudo pronto. <button type="button" class="btn sm primary" data-act="stock-in" data-id="${o.id}">Dar entrada no stock</button>` : 'Ordem de produção para stock: quando as peças estiverem impressas e montadas, dê entrada no stock (aqui ou em Artigos prontos).'}</div>` : `<section class="panel ocomm"><div class="panel-h"><h3>Cliente: acompanhamento e envio</h3><div class="actions"><button type="button" class="btn sm" data-act="order-link">${o.share ? 'Link de acompanhamento' : 'Criar link para o cliente'}</button><button type="button" class="btn sm primary" data-act="order-notify">Avisar cliente</button></div></div>
+      <div class="row">${F('o-carrier', 'Transportadora', sel('o-carrier', [['', '— (sem envio)'], ...['CTT', 'CTT Expresso', 'DPD', 'GLS', 'Outra'].map(x => [x, x])], (o.ship || {}).carrier || ''))}${F('o-track', 'Código de seguimento', inp('o-track', (o.ship || {}).code || '', 'text', 'placeholder="ex.: RR123456789PT"'))}${F('o-trackurl', 'Link de seguimento (outras transportadoras)', inp('o-trackurl', (o.ship || {}).url || '', 'url', 'placeholder="https://…"'))}</div>
+      <p class="muted" style="margin:0;font-size:.82rem">${o.share ? 'O cliente tem o link de acompanhamento; a página atualiza-se sozinha. ' : ''}${(o.notices || []).length ? 'Avisos: ' + o.notices.map(n => `${(NOTICE[n.kind] || n.kind).split(' (')[0]} a ${fmtDT(n.at)}`).join(' · ') : 'Ainda não avisou o cliente.'}</p></section>
+    <div class="cols">${moneyPanel(o)}${resultPanel(o)}</div>`}
     <div class="field"><label>Embalagem e materiais da entrega</label>${stockEditor('o', o.packs || [])}<span class="hint">${(o.stockUses || []).length ? `Já descontado do stock na entrega: ${esc(stockText(o.stockUses))}.` : 'São descontados do stock quando a encomenda é marcada como entregue.'}</span></div>
     ${F('o-notes', 'Notas', `<textarea id="o-notes">${esc(o.notes)}</textarea>`)}
     ${jobs.length ? `<h3>Impressões registadas</h3><ul class="alerts">${jobs.map(j => `<li><span class="pill ${j.result === 'sucesso' ? 'ok' : 'bad'}">${j.result === 'sucesso' ? 'OK' : 'Falha'}</span><div class="txt">${esc(j.name)}<small>${fmtDate(j.date)} · ${j.qty || 1} un. · ${hm(j.hours)} · ${num(j.grams)} g</small></div></li>`).join('')}</ul>` : ''}`,
@@ -1200,7 +1227,10 @@ function orderForm(o){
    handler: async () => { await orderForm.save(); closeDlg(); toast('Encomenda guardada.'); }});
   orderForm.save = async () => {
     const closed = val('o-closed');
-    Object.assign(o, {date:val('o-date'), due:val('o-due'), closed, notes:val('o-notes').trim(), invoice:val('o-inv').trim(), invoiceDate:val('o-invdate')});
+    Object.assign(o, {date:val('o-date'), due:val('o-due'), closed, notes:val('o-notes').trim()});
+    if ($('#o-inv')) Object.assign(o, {invoice:val('o-inv').trim(), invoiceDate:val('o-invdate')});
+    if ($('#o-track')){ const code = val('o-track').trim(); if (code) o.ship = {carrier:val('o-carrier') || '', code, url:val('o-trackurl').trim(), at:(o.ship && o.ship.code === code && o.ship.at) || today()}; else delete o.ship; }
+    { const fresh = S.orders.find(x => x.id === o.id); if (fresh){ o.fromStock = fresh.fromStock; o.notices = fresh.notices; o.share = fresh.share; } }
     if (closed === 'entregue' && !o.deliveredAt) o.deliveredAt = today();
     if (closed !== 'entregue') o.deliveredAt = o.deliveredAt && closed === '' ? '' : o.deliveredAt;
     o.packs = readStock('o');
@@ -1227,13 +1257,13 @@ const activePrinters = () => S.printers.filter(p => p.status !== 'parada');
 // total de peças individuais a produzir, somando todos os artigos (e peças soltas) da encomenda
 function piecesSummary(units){
   const g = {};
-  units.forEach(u => { const k = u.partId || u.desc, pp = S.parts.find(x => x.id === u.partId), it = g[k] = g[k] || {name:pp ? pp.name : u.desc, thumb:u.thumb || (pp && pp.thumb) || '', qty:0, grams:0, hours:0, from:{}};
+  units.forEach(u => { const v = u.variant, k = (u.partId || u.desc) + (v ? '|' + v.id : ''), pp = S.parts.find(x => x.id === u.partId), it = g[k] = g[k] || {name:(pp ? pp.name : u.desc) + (v ? ' — ' + v.name : ''), note:v ? v.note : '', thumb:u.thumb || (pp && pp.thumb) || '', qty:0, grams:0, hours:0, from:{}};
     const q = u.toPlan ?? u.qty; it.qty += q; it.grams += sumG(filsOf(u)) * q; it.hours += (+u.hours || 0) * q;
     const art = u.parentId ? (u.desc.split(' · ').slice(1).join(' · ') || 'artigo') : 'peça solta'; it.from[art] = (it.from[art] || 0) + q; });
   const rows = Object.values(g).sort((a, b) => b.qty - a.qty), tot = rows.reduce((a, r) => a + r.qty, 0);
   return `<div class="pl-sum"><div class="pl-sum-h"><b>Peças a produzir</b><span class="muted">${tot} peça${tot === 1 ? '' : 's'} · ${rows.length} tipo${rows.length === 1 ? '' : 's'}</span></div>
     <div class="tbl-wrap"><table><thead><tr><th>Peça</th><th class="r">Quantidade</th><th>Para</th><th class="r">Filamento</th><th class="r">Tempo</th></tr></thead><tbody>
-    ${rows.map(r => `<tr><td>${thumbImg(r.thumb, 28)} <b>${esc(r.name)}</b></td><td class="r num"><b>${r.qty}</b></td><td class="muted">${Object.entries(r.from).map(([k, v]) => `${esc(k)} (${v})`).join(', ')}</td><td class="r num">${num(r.grams, 0)} g</td><td class="r num">${hm(r.hours)}</td></tr>`).join('')}
+    ${rows.map(r => `<tr><td>${thumbImg(r.thumb, 28)} <b>${esc(r.name)}</b>${r.note ? `<br><small class="muted">Cores: ${esc(r.note)}</small>` : ''}</td><td class="r num"><b>${r.qty}</b></td><td class="muted">${Object.entries(r.from).map(([k, v]) => `${esc(k)} (${v})`).join(', ')}</td><td class="r num">${num(r.grams, 0)} g</td><td class="r num">${hm(r.hours)}</td></tr>`).join('')}
     </tbody></table></div></div>`;
 }
 function planOrderDlg(o){
@@ -1658,7 +1688,7 @@ function quotePdf(jsPDF, q){
   const rows = (q.items || []).map((it, i) => {
     const l = c.lines[i] || {};
     const sub = [it.ref ? 'Ref. ' + it.ref : '', (() => { const ms = [...new Set(filsOf(it).map(f => clientMat(f.mat)).filter(Boolean))]; return ms.length ? (ms.length > 1 ? 'Materiais: ' : 'Material: ') + ms.join(', ') : ''; })()].filter(Boolean).join('  ·  ');
-    return {thumb:it.thumb, title:it.desc || 'Peça', sub, qty:String(it.qty), unit:eur(l.unitPrice), disc:l.disc ? `${num(it.disc, it.disc % 1 ? 1 : 0)}%` : '—', discSub:l.disc ? '-' + eur(l.disc) : '', total:eur(l.net)};
+    return {thumb:it.thumb, title:vdesc(it), sub, qty:String(it.qty), unit:eur(l.unitPrice), disc:l.disc ? `${num(it.disc, it.disc % 1 ? 1 : 0)}%` : '—', discSub:l.disc ? '-' + eur(l.disc) : '', total:eur(l.net)};
   });
   quoteExtras(c).forEach(x => rows.push({title:x.desc, sub:x.sub, qty:'', unit:'', disc:'', total:eur(x.net)}));
   header();
@@ -1725,7 +1755,7 @@ const shareUrl = q => location.origin + location.pathname + '#orcamento=' + q.sh
 function quoteSnap(q){
   const s = settings(), c = calcQuote(q), ps = paySplit(q, c.total), cl = S.clients.find(x => x.id === q.clientId);
   const lines = (q.items || []).map((it, i) => { const l = c.lines[i] || {}; const ms = [...new Set(filsOf(it).map(f => clientMat(f.mat)).filter(Boolean))];
-    return {desc:it.desc || 'Peça', ref:it.ref || '', mats:ms.join(', '), qty:+it.qty || 1, unit:r2(l.unitPrice || 0), disc:+it.disc || 0, net:r2(l.net || 0)}; });
+    return {desc:vdesc(it), ref:it.ref || '', mats:ms.join(', '), qty:+it.qty || 1, unit:r2(l.unitPrice || 0), disc:+it.disc || 0, net:r2(l.net || 0)}; });
   quoteExtras(c).forEach(x => lines.push({desc:x.desc, ref:'', mats:'', qty:1, unit:r2(x.net), disc:0, net:r2(x.net)}));
   const QT = quoteTotals(c, q);
   return {number:q.number, date:q.date, validUntil:addDaysStr(q.date, q.validity), deliveryDays:+q.deliveryDays || 0, client:clientName(q), clientNif:cl ? cl.nif || '' : '',
@@ -1761,7 +1791,7 @@ async function quoteLink(q){
   if (!(q.items || []).length){ toast('O orçamento não tem peças.'); return; }
   q = cp(q);
   if (!q.share) q.share = {token:shareToken(), at:new Date().toISOString()};
-  if (!q.acceptedOnline) q.share.snap = quoteSnap(q);
+  if (!q.acceptedOnline){ q.share.snap = quoteSnap(q); q.share.orderDraft = orderDraftOf(q); }
   if (q.status === 'rascunho') q.status = 'enviado';
   if (q.status === 'enviado' && !q.sentAt) q.sentAt = today();
   await put('quotes', q);
@@ -1769,7 +1799,7 @@ async function quoteLink(q){
 }
 function shareDlg(q){
   const url = shareUrl(q), msg = `Olá${clientName(q) ? ' ' + clientName(q).split(' ')[0] : ''}! Segue o orçamento ${q.number}. Pode consultá-lo e aceitá-lo aqui: ${url}`;
-  openDlg(`Link do orçamento ${q.number}`, `<p style="margin:0">Envie este link ao cliente. Ele vê o orçamento (sem custos nem margens) e pode aceitá-lo online. Quando aceitar, o orçamento passa a <b>Aceite</b> e aparece um aviso no Painel para criar a encomenda.</p>
+  openDlg(`Link do orçamento ${q.number}`, `<p style="margin:0">Envie este link ao cliente. Ele vê o orçamento (sem custos nem margens) e pode aceitá-lo online. Quando aceitar, o orçamento passa a <b>Aceite</b> e a encomenda é criada automaticamente.</p>
     ${q.acceptedOnline ? `<p class="okbox">Aceite online por <b>${esc(q.acceptedOnline.name)}</b> em ${fmtDT(q.acceptedOnline.at)}.${q.acceptedOnline.note ? `<br>Nota: ${esc(q.acceptedOnline.note)}` : ''}</p>` : ''}
     <div class="field"><label for="sh-url">Link</label><input id="sh-url" readonly value="${esc(url)}"></div>
     <div class="actions" style="justify-content:flex-start;flex-wrap:wrap"><button type="button" class="btn" data-act="sh-copy">Copiar link</button><a class="btn" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(msg)}">Enviar por WhatsApp</a>${(S.clients.find(c => c.id === q.clientId) || {}).email ? `<a class="btn" href="mailto:${esc(S.clients.find(c => c.id === q.clientId).email)}?subject=${encodeURIComponent('Orçamento ' + q.number)}&body=${encodeURIComponent(msg)}">Enviar por email</a>` : ''}<a class="btn ghost" target="_blank" rel="noopener" href="${esc(url)}">Abrir</a></div>
@@ -1777,6 +1807,7 @@ function shareDlg(q){
   {submit:'', extra:`<div class="actions"><button type="button" class="btn danger" data-act="sh-off" data-id="${q.id}">Desativar link</button></div>`});
 }
 const pubEur = v => eur(v);
+const pubHead = co => `<header class="pub-h">${co.brand ? `<div class="brand-lock">${serraSvg(BRAND.amber, 40)}<span><b>Serras<i>3D</i></b><small>${esc(BRAND.tag)}</small></span></div><div class="pub-co">${co.name && !/^serras\s*3d$/i.test(co.name.trim()) ? `<b>${esc(co.name)}</b>` : ''}<small>${esc([co.nif ? 'NIF ' + co.nif : '', co.phone, co.email, co.web].filter(Boolean).join(' · '))}</small></div>` : `${co.logo ? `<img src="${esc(co.logo)}" alt="">` : ''}<div><b>${esc(co.name || '')}</b><small>${esc([co.nif ? 'NIF ' + co.nif : '', co.phone, co.email, co.web].filter(Boolean).join(' · '))}</small></div>`}</header>`;
 async function publicQuote(token){
   document.body.classList.add('auth-mode', 'pub-mode');
   const box = $('#auth'); box.hidden = false; $('#app').hidden = true;
@@ -1799,7 +1830,7 @@ async function publicQuote(token){
         <p class="auth-msg" id="pa-msg" hidden></p>
         <button class="btn primary" type="submit">Aceitar orçamento</button></form>`;
   box.innerHTML = `<article class="pub">
-    <header class="pub-h">${co.brand ? `<div class="brand-lock">${serraSvg(BRAND.amber, 40)}<span><b>Serras<i>3D</i></b><small>${esc(BRAND.tag)}</small></span></div><div class="pub-co">${co.name && !/^serras\s*3d$/i.test(co.name.trim()) ? `<b>${esc(co.name)}</b>` : ''}<small>${esc([co.nif ? 'NIF ' + co.nif : '', co.phone, co.email, co.web].filter(Boolean).join(' · '))}</small></div>` : `${co.logo ? `<img src="${esc(co.logo)}" alt="">` : ''}<div><b>${esc(co.name || '')}</b><small>${esc([co.nif ? 'NIF ' + co.nif : '', co.phone, co.email, co.web].filter(Boolean).join(' · '))}</small></div>`}</header>
+    ${pubHead(co)}
     <div class="pub-t"><div><div class="eyebrow">Orçamento</div><h1>${esc(q.number)}</h1>${q.client ? `<p>Para <b>${esc(q.client)}</b></p>` : ''}</div>
       <dl class="meta"><dt>Data</dt><dd>${fmtDate(q.date)}</dd><dt>Válido até</dt><dd>${fmtDate(q.validUntil)}</dd><dt>Prazo de entrega</dt><dd>${q.deliveryDays ? q.deliveryDays + ' dias úteis após aceitação' : 'A combinar'}</dd></dl></div>
     <div class="tbl-wrap"><table><thead><tr><th>Descrição</th><th class="r">Qtd.</th><th class="r">Preço unit.</th><th class="r">Desc.</th><th class="r">Total</th></tr></thead><tbody>
@@ -2167,7 +2198,7 @@ function openDlg(title, body, {wide = false, submit = 'Guardar', extra = '', han
   d.className = wide ? 'wide' : '';
   d.innerHTML = `<form class="dlg" id="dlg-form" novalidate><div class="dlg-h"><h2>${esc(title)}</h2><button type="button" class="btn ghost" data-act="close" aria-label="Fechar">✕</button></div>
     <div class="dlg-b">${body}</div>
-    <div class="dlg-f">${extra}<div class="actions"><button type="button" class="btn" data-act="close">Cancelar</button>${submit ? `<button type="submit" class="btn primary">${esc(submit)}</button>` : ''}</div></div></form>`;
+    <div class="dlg-f">${extra}<div class="actions"><button type="button" class="btn" data-act="close">${submit ? 'Cancelar' : 'Fechar'}</button>${submit ? `<button type="submit" class="btn primary">${esc(submit)}</button>` : ''}</div></div></form>`;
   onSubmit = handler; onInput = input || null; onGcode = null;
   if (!d.open) d.showModal();
   if (onInput) onInput();
@@ -2981,7 +3012,8 @@ function artigoForm(p, opts = {}){
   const pieces = S.parts.filter(x => !isArt(x)).sort((a, b) => a.name.localeCompare(b.name, 'pt'));
   const compRow = (c = {}) => { const r = c.id || uid(); return `<div class="srow comp-row" data-r="${r}">${F(`ar-cp-${r}`, 'Peça impressa', sel(`ar-cp-${r}`, [['', '— Peça do catálogo —']].concat(pieces.map(x => [x.id, `${x.name}${x.ref ? ' · ' + x.ref : ''} (${num(sumG(filsOf(x)), 1)} g · ${hm(x.hours)})`])), c.partId || ''))}${F(`ar-cq-${r}`, 'Qtd. por artigo', inp(`ar-cq-${r}`, c.qty ?? 1, 'number', 'min="1" step="1"'))}<button type="button" class="btn ghost" data-act="rm-srow" aria-label="Remover peça">✕</button></div>`; };
   const costRow = (c = {}) => { const r = uid(); return `<div class="srow cost-row" data-r="${r}">${F(`ar-kd-${r}`, 'Descrição', inp(`ar-kd-${r}`, c.desc || '', 'text', 'placeholder="ex.: Abajur de tecido"'))}${F(`ar-ke-${r}`, 'Valor (€)', inp(`ar-ke-${r}`, c.eur ?? 0, 'number', 'min="0" step="0.01"'))}<button type="button" class="btn ghost" data-act="rm-srow" aria-label="Remover custo">✕</button></div>`; };
-  artigoForm.compRow = compRow; artigoForm.costRow = costRow;
+  const varRow = (v = {}) => { const r = v.id || uid(); return `<div class="srow var-row" data-r="${r}">${F(`ar-vn-${r}`, 'Variante', inp(`ar-vn-${r}`, v.name || '', 'text', 'placeholder="ex.: Vermelho e branco"'))}${F(`ar-vo-${r}`, 'Cores das peças (para quem imprime)', inp(`ar-vo-${r}`, v.note || '', 'text', 'placeholder="ex.: corpo vermelho, barba branca"'))}<button type="button" class="btn ghost" data-act="rm-srow" aria-label="Remover variante">✕</button></div>`; };
+  artigoForm.compRow = compRow; artigoForm.costRow = costRow; artigoForm.varRow = varRow;
   const fixed = p.fixedPrice != null && p.fixedPrice !== '';
   openDlg(isNew ? 'Novo artigo composto' : 'Editar artigo', `
     <p class="muted" style="margin:0">Um artigo junta peças impressas do catálogo, materiais do stock (colas, tintas, iluminação…) e passos de acabamento ou montagem. Ao cliente aparece só o artigo.</p>
@@ -2990,6 +3022,8 @@ function artigoForm(p, opts = {}){
     <div class="field"><label>Materiais e consumíveis do stock por artigo</label>${stockEditor('ar', p.mats)}<span class="hint">Colas, tintas, iluminação, parafusos… na unidade do stock (ml, g, un.). Saem do stock quando a montagem fica concluída.</span></div>
     <div class="field"><label>Passos de acabamento e montagem</label>${stepsEditor('ar', p.steps)}<span class="hint">Cada passo é assinalado na encomenda e o tempo entra no custo. Sem passos, a encomenda pede só "Montagem".</span></div>
     <div class="field"><label>Outros custos por artigo</label><div class="items" id="ar-costs">${(p.costs || []).map(costRow).join('')}</div><div class="srow-add"><button type="button" class="btn sm" data-act="add-cost">Adicionar custo</button></div><span class="hint">O que não controla em stock, ex.: uma peça comprada de propósito.</span></div>
+    <div class="field"><label>Variantes de cor</label><div class="items" id="ar-vars">${variantsOf(p).map(varRow).join('')}</div><div class="srow-add"><button type="button" class="btn sm" data-act="add-var">Adicionar variante</button></div><span class="hint">O mesmo artigo em cores diferentes (mesmo preço). Escolhe-se no orçamento e na venda rápida; o stock conta cada variante à parte.</span></div>
+    <div class="row">${F('ar-min', 'Stock mínimo de artigos prontos', inp('ar-min', p.minStock || '', 'number', 'min="0" step="1" placeholder="sem mínimo"'))}${F('ar-to', 'Repor até', inp('ar-to', p.restockTo || '', 'number', 'min="0" step="1" placeholder="o dobro do mínimo"'))}</div>
     <div class="row"><div class="field"><label for="ar-pmode">Preço de venda</label>${sel('ar-pmode', [['calc', 'Calculado (custo + margem)'], ['fixed', 'Preço fixo']], fixed ? 'fixed' : 'calc')}</div><div class="field" id="ar-fixed-w"><label for="ar-fixed">Preço fixo por artigo (€, com IVA)</label>${inp('ar-fixed', fixed ? p.fixedPrice : '', 'number', 'min="0" step="0.01"')}</div>${F('ar-vat', 'Taxa de IVA (%)', inp('ar-vat', vatOf(p), 'number', 'min="0" max="100" step="1"'))}</div>
     <div class="sum art-sum" id="ar-sum"></div>
     ${imgPicker('ar', p.img, ((p.comps || []).map(c => S.parts.find(x => x.id === c.partId)).find(x => x && x.thumb) || {}).thumb || '')}
@@ -3019,7 +3053,9 @@ function artigoForm(p, opts = {}){
       comps:[...document.querySelectorAll('#ar-comps .comp-row')].map(r => ({id:r.dataset.r, partId:val('ar-cp-' + r.dataset.r), qty:Math.max(1, Math.round(numv('ar-cq-' + r.dataset.r)))})).filter(c => c.partId),
       mats:readStock('ar'), steps:readSteps('ar'),
       costs:[...document.querySelectorAll('#ar-costs .cost-row')].map(r => ({desc:val('ar-kd-' + r.dataset.r).trim(), eur:r2(numv('ar-ke-' + r.dataset.r))})).filter(c => c.desc || c.eur),
-      fixedPrice:val('ar-pmode') === 'fixed' && val('ar-fixed') !== '' ? r2(numv('ar-fixed')) : null, vatRate:val('ar-vat') === '' ? +s.vat : Math.max(0, numv('ar-vat')), notes:val('ar-notes').trim()};
+      fixedPrice:val('ar-pmode') === 'fixed' && val('ar-fixed') !== '' ? r2(numv('ar-fixed')) : null, vatRate:val('ar-vat') === '' ? +s.vat : Math.max(0, numv('ar-vat')), notes:val('ar-notes').trim(),
+      variants:[...document.querySelectorAll('#ar-vars .var-row')].map(r => ({id:r.dataset.r, name:val('ar-vn-' + r.dataset.r).trim(), note:val('ar-vo-' + r.dataset.r).trim()})).filter(v => v.name),
+      minStock:Math.max(0, Math.round(numv('ar-min'))) || 0, restockTo:Math.max(0, Math.round(numv('ar-to'))) || 0};
   }
 }
 function partFromGcode(r, clientId){
@@ -3056,7 +3092,7 @@ function quoteForm(q, opts = {}){
   const itemFils = it => { const fl = filsOf(it); return `<div class="field qi-mat${fl.length > 1 ? ' multi' : ''}"><label>${fl.length > 1 ? `Filamentos (${fl.length})` : 'Filamento'}</label><div class="qi-fils">${fl.map((f, k) => `<div class="qf">${swatch(matHex(f.mat) || f.hex)}<select id="i-m-${it.id}-${k}" aria-label="Filamento ${k + 1}">${optsHtml(f.mat)}</select>${fl.length > 1 ? `<span class="num muted">${num(f.grams, 1)} g</span>` : ''}</div>`).join('')}</div></div>`; };
   const artRow = it => { const t = artTotals(it), sm = stepsMin(it) + (it.comps || []).reduce((a, c) => a + stepsMin(c) * c.qty, 0); return `<div class="qitem art" data-id="${it.id}">
     <div class="qi-name">${thumbImg(it.thumb)}<div><b>${esc(it.desc || 'Artigo')}</b> <span class="pill info">Artigo</span>${it.ref ? ` <span class="muted mono">${esc(it.ref)}</span>` : ''}<small>${esc(compsText(it))} · ${num(t.g, 1)} g · ${hm(t.h)} de impressão${sm ? ` · ${sm} min de acabamento` : ''}${(it.mats || []).length ? ' · ' + esc(stockText(it.mats)) : ''} por artigo${hasFixed(it) ? ' · preço fixo' : ''}</small>${isStale(it) ? `<button type="button" class="linkbtn" data-act="refresh-item">O artigo foi alterado no catálogo. Atualizar</button>` : ''}</div></div>
-    <div class="field qi-mat"></div>
+    ${(vs => vs.length ? F('i-v-' + it.id, 'Variante', sel('i-v-' + it.id, [['', '—'], ...vs.map(v => [v.id, v.name])], it.variant ? it.variant.id : '')) : '<div class="field qi-mat"></div>')(variantsOf(S.parts.find(x => x.id === it.partId)))}
     ${F('i-q-' + it.id, 'Qtd.', inp('i-q-' + it.id, it.qty || 1, 'number', 'min="1" step="1"'))}
     ${F('i-x-' + it.id, 'Desc. %', inp('i-x-' + it.id, it.disc || 0, 'number', 'min="0" max="100" step="0.5"'))}
     <div class="qi-price"><span class="u"></span><b class="t"></b></div>
@@ -3091,7 +3127,7 @@ function quoteForm(q, opts = {}){
     const cid = val('q-client');
     return {...q, number:val('q-number').trim(), clientId:cid === '__new' || cid === '__legacy' ? '' : cid, client:cid === '__new' ? val('qc-name').trim() : cid === '__legacy' ? q.client : clientName({clientId:cid}), date:val('q-date'), validity:numv('q-validity'), deliveryDays:Math.round(numv('q-delivery')), payAdj:Math.min(100, Math.max(0, numv('q-adj'))), status:val('q-status'), printerId:val('q-printer'),
       laborRate:numv('q-rate'), laborH:numv('q-labor'), extras:numv('q-extras'), shipping:Math.max(0, numv('q-ship')), urgPct:Math.max(0, numv('q-urg')), failure:numv('q-failure'), margin:numv('q-margin'), vat:q.vatMode === 'incl' ? true : $('#q-vat').checked, notes:val('q-notes').trim(),
-      items:[...document.querySelectorAll('#q-items .qitem')].map(r => { const id = r.dataset.id; if (isArt(snap[id])) return {...snap[id], id, qty:Math.max(1, Math.round(numv('i-q-' + id))), disc:Math.min(100, Math.max(0, numv('i-x-' + id)))}; const fl = filsOf(snap[id]).map((f, k) => { const m = val(`i-m-${id}-${k}`) || f.mat; return {mat:m, grams:f.grams, hex:f.hex, ...(f.lib ? {lib:f.lib} : {})}; }); return withFils({...snap[id], id, qty:Math.max(1, Math.round(numv('i-q-' + id))), disc:Math.min(100, Math.max(0, numv('i-x-' + id)))}, fl); })};
+      items:[...document.querySelectorAll('#q-items .qitem')].map(r => { const id = r.dataset.id; if (isArt(snap[id])){ const vid = val('i-v-' + id), v = vid && variantsOf(S.parts.find(x => x.id === snap[id].partId)).find(x => x.id === vid); const o = {...snap[id], id, qty:Math.max(1, Math.round(numv('i-q-' + id))), disc:Math.min(100, Math.max(0, numv('i-x-' + id)))}; if (v) o.variant = {id:v.id, name:v.name, note:v.note || ''}; else if ($('#i-v-' + id)) delete o.variant; return o; } const fl = filsOf(snap[id]).map((f, k) => { const m = val(`i-m-${id}-${k}`) || f.mat; return {mat:m, grams:f.grams, hex:f.hex, ...(f.lib ? {lib:f.lib} : {})}; }); return withFils({...snap[id], id, qty:Math.max(1, Math.round(numv('i-q-' + id))), disc:Math.min(100, Math.max(0, numv('i-x-' + id)))}, fl); })};
   };
   quoteForm.read = read;
   quoteForm.save = () => onSubmit && onSubmit();
@@ -3141,7 +3177,7 @@ function quoteForm(q, opts = {}){
       await put('clients', c); n.clientId = c.id; n.client = c.name;
     }
     if (JSON.stringify(n).length > 200000) n.items.forEach(it => { delete it.thumb; });
-    if (n.share && !n.acceptedOnline) n.share.snap = quoteSnap(n);
+    if (n.share && !n.acceptedOnline){ n.share.snap = quoteSnap(n); n.share.orderDraft = orderDraftOf(n); }
     if (n.status === 'enviado' && !n.sentAt) n.sentAt = today();
     await put('quotes', n); closeDlg(); toast('Orçamento guardado.');
     return n;
@@ -3158,7 +3194,7 @@ function quoteText(q){
   const c = calcQuote(q), s = settings(), cl = S.clients.find(x => x.id === q.clientId);
   const lines = [`${isBrand(s) ? 'Serras3D' : s.company} — Orçamento ${q.number}`, `Data: ${fmtDate(q.date)} · Válido por ${q.validity} dias`, +q.deliveryDays ? `Prazo de entrega: ${q.deliveryDays} dias úteis após aceitação` : '',
     clientName(q) ? `Cliente: ${clientName(q)}${cl && cl.nif ? ` (NIF ${cl.nif})` : ''}` : '', '',
-    ...(q.items || []).map((it, i) => { const l = c.lines[i]; return `• ${it.desc || 'Peça'} — ${it.qty} un. × ${eur(l.unitPrice)}${l.disc ? ` − ${num(it.disc, 1)}% desconto` : ''} = ${eur(l.net)}`; }),
+    ...(q.items || []).map((it, i) => { const l = c.lines[i]; return `• ${vdesc(it)} — ${it.qty} un. × ${eur(l.unitPrice)}${l.disc ? ` − ${num(it.disc, 1)}% desconto` : ''} = ${eur(l.net)}`; }),
     ...quoteExtras(c).map(x => `• ${x.desc} — ${eur(x.net)}`), '',
     ...quoteTotals(c, q).rows.filter(([k]) => k !== 'Subtotal').map(([k, v]) => `${k}: ${v}`), `${quoteTotals(c, q).label}: ${eur(c.total)}`, payText(paySplit(q, c.total)), q.notes ? '\n' + q.notes : ''];
   return lines.filter((l, i) => l !== '' || (i > 0 && lines[i - 1] !== '')).join('\n').replace(/\n{3,}/g, '\n\n').trim();
@@ -3192,6 +3228,247 @@ async function loadSample(){
   };
   for (const [c, list] of Object.entries(rows)) for (const r of list) await put(c, r);
   toast('Dados de exemplo carregados.');
+}
+
+/* ---------- stock de artigos prontos (movimentos na coleção fstock) ---------- */
+// cada movimento: {id, partId, variantId, variantName, qty (+entrada / −saída), kind: producao|encomenda|venda|ajuste, ref, refId, date, at}
+const FKIND = {producao:'Produção', encomenda:'Encomenda', venda:'Venda', ajuste:'Contagem', devolucao:'Devolução'};
+const stockQty = (pid, vid = '') => S.fstock.filter(m => m.partId === pid && (m.variantId || '') === (vid || '')).reduce((a, m) => a + (+m.qty || 0), 0);
+const stockAny = pid => S.fstock.some(m => m.partId === pid);
+async function stockMove(m){ const x = {id:uid(), date:today(), at:new Date().toISOString(), variantId:'', variantName:'', ref:'', refId:'', ...m}; await put('fstock', x); return x; }
+// produção para stock = encomenda interna (stock:true, sem cliente nem valor), que usa o planeamento, a produção e as etiquetas
+const stockOrders = () => S.orders.filter(o => o.stock && !o.closed);
+const inProduction = (pid, vid = '') => stockOrders().reduce((a, o) => a + (o.items || []).filter(it => it.partId === pid && ((it.variant || {}).id || '') === (vid || '')).reduce((b, it) => b + (+it.qty || 0), 0), 0);
+// linhas de stock a vigiar: cada artigo (e cada variante) com mínimo, stock ou produção
+function stockRows(){
+  return S.parts.filter(isArt).sort((a, b) => a.name.localeCompare(b.name, 'pt')).flatMap(p => {
+    const vs = variantsOf(p), keys = vs.length ? vs.map(v => ({vid:v.id, vname:v.name, note:v.note})) : [{vid:'', vname:'', note:''}];
+    // movimentos de variantes que entretanto foram apagadas continuam a aparecer
+    S.fstock.filter(m => m.partId === p.id && (m.variantId || '') && !keys.some(k => k.vid === m.variantId)).forEach(m => { if (!keys.some(k => k.vid === m.variantId)) keys.push({vid:m.variantId, vname:(m.variantName || 'variante') + ' (apagada)', note:''}); });
+    if (vs.length && S.fstock.some(m => m.partId === p.id && !m.variantId)) keys.push({vid:'', vname:'sem variante', note:''});
+    return keys.map(k => { const q = stockQty(p.id, k.vid), prod = inProduction(p.id, k.vid), min = +p.minStock || 0, to = +p.restockTo || min * 2;
+      return {p, ...k, name:p.name + (k.vname ? ' — ' + k.vname : ''), qty:q, prod, min, to, low:min > 0 && q + prod < min, need:Math.max(0, to - q - prod)}; });
+  });
+}
+function stockOrderDlg(pid, vid, qty){
+  const arts = S.parts.filter(isArt).sort((a, b) => a.name.localeCompare(b.name, 'pt'));
+  if (!arts.length){ toast('Ainda não há artigos.'); return; }
+  const vopts = id => { const vs = variantsOf(S.parts.find(x => x.id === id)); return vs.length ? vs.map(v => [v.id, v.name]) : [['', '—']]; };
+  pid = pid || arts[0].id;
+  openDlg('Produzir para stock', `<p style="margin:0">Cria uma ordem de produção interna (sem cliente nem valor). Planeia-se e imprime-se como uma encomenda; quando estiver pronta, use <b>Dar entrada no stock</b>.</p>
+    <div class="row">${F('so-part', 'Artigo', sel('so-part', arts.map(p => [p.id, p.name]), pid))}${F('so-var', 'Variante', sel('so-var', vopts(pid), vid || ''))}${F('so-qty', 'Quantidade', inp('so-qty', qty || 1, 'number', 'min="1" step="1"'))}</div>
+    ${F('so-due', 'Pronto até', inp('so-due', addBusinessDays(today(), settings().delivery || 5), 'date'))}<p class="muted" id="so-info" style="margin:0"></p>`,
+  {submit:'Criar ordem de produção', input: e => {
+    if (e && e.target && e.target.id === 'so-part'){ $('#so-var').innerHTML = vopts(val('so-part')).map(([k, l]) => `<option value="${esc(k)}">${esc(l)}</option>`).join(''); }
+    const v = val('so-var'); $('#so-info').textContent = `Em stock: ${stockQty(val('so-part'), v)} · já em produção: ${inProduction(val('so-part'), v)}`;
+  }, handler: async () => {
+    const p = S.parts.find(x => x.id === val('so-part')), q = Math.max(1, Math.round(numv('so-qty'))); if (!p) return;
+    const v = variantsOf(p).find(x => x.id === val('so-var'));
+    const o = await createStockOrder(p, v, q, val('so-due'));
+    closeDlg(); toast(`Ordem ${o.number} criada: ${q} × ${p.name}${v ? ' — ' + v.name : ''}.`); orderForm(o);
+  }});
+}
+async function createStockOrder(p, v, qty, due){
+  const it = {...expandArt(p), id:uid(), qty, disc:0}; if (v) it.variant = {id:v.id, name:v.name, note:v.note || ''};
+  const o = orderFromQuote({id:'', number:'', items:[it], deliveryDays:0, notes:''});
+  Object.assign(o, {number:nextNumber(S.orders.filter(x => x.stock), 'PRD'), stock:true, quoteId:'', quoteNumber:'', clientId:'', client:'Stock', due:due || today(), total:0, net:0, plannedProfit:0, payAdj:0, packs:[]});
+  await put('orders', o); S.orders.some(x => x.id === o.id) || S.orders.push(o); return o;
+}
+async function stockIn(o){
+  for (const it of (o.items || []).filter(x => x.partId)){
+    const n = lineNeed(o, it); if (!n) continue;
+    await stockMove({partId:it.partId, variantId:(it.variant || {}).id || '', variantName:(it.variant || {}).name || '', qty:n, kind:'producao', ref:o.number, refId:o.id});
+  }
+  const n = {...o, closed:'entregue', deliveredAt:today(), stockIn:true}; await put('orders', n); return n;
+}
+// tirar artigos prontos do stock para uma encomenda de cliente
+async function useStock(o, lineId, back){
+  o = cp(S.orders.find(x => x.id === o.id) || o); const it = (o.items || []).find(x => x.id === lineId); if (!it) return o;
+  const vid = (it.variant || {}).id || '', used = +((o.fromStock || {})[lineId]) || 0;
+  if (back){ if (!used) return o; await stockMove({partId:it.partId, variantId:vid, variantName:(it.variant || {}).name || '', qty:used, kind:'devolucao', ref:o.number, refId:o.id}); o.fromStock = {...(o.fromStock || {}), [lineId]:0}; }
+  else { const k = Math.min(stockQty(it.partId, vid), lineNeed(o, it)); if (k <= 0){ toast('Não há stock deste artigo.'); return o; }
+    await stockMove({partId:it.partId, variantId:vid, variantName:(it.variant || {}).name || '', qty:-k, kind:'encomenda', ref:o.number, refId:o.id}); o.fromStock = {...(o.fromStock || {}), [lineId]:used + k}; }
+  await put('orders', o); return o;
+}
+function stockLinesHtml(o){
+  if (o.stock) return '';
+  const rows = (o.items || []).filter(it => isArt(it) && it.partId).map(it => { const vid = (it.variant || {}).id || '', used = +((o.fromStock || {})[it.id]) || 0, av = stockQty(it.partId, vid), k = Math.min(av, lineNeed(o, it));
+    if (!used && av <= 0) return '';
+    return `<li><span class="pill ${used ? 'ok' : 'info'}">${used ? `${used} do stock` : `${av} em stock`}</span><div class="txt">${esc(it.desc)}<small>${it.qty} na encomenda${used ? ` · ${used} já tirados do stock (não se imprimem)` : ''} · ${av} disponíveis</small></div>
+      ${k > 0 && !o.closed ? `<button type="button" class="btn sm" data-act="use-stock" data-line="${it.id}">Usar ${k} do stock</button>` : ''}${used && !o.closed ? `<button type="button" class="btn ghost sm" data-act="unuse-stock" data-line="${it.id}">Devolver</button>` : ''}</li>`; }).join('');
+  return rows ? `<h3>Artigos prontos em stock</h3><ul class="alerts">${rows}</ul>` : '';
+}
+function stockAdjustDlg(pid, vid){
+  const p = S.parts.find(x => x.id === pid); if (!p) return;
+  const v = variantsOf(p).find(x => x.id === vid), cur = stockQty(pid, vid || '');
+  const moves = S.fstock.filter(m => m.partId === pid && (m.variantId || '') === (vid || '')).sort((a, b) => (b.at || '').localeCompare(a.at || '')).slice(0, 30);
+  openDlg(`Stock · ${p.name}${v ? ' — ' + v.name : ''}`, `<div class="row">${F('sa-qty', 'Quantidade contada', inp('sa-qty', cur, 'number', 'step="1"'))}${F('sa-note', 'Nota', inp('sa-note', '', 'text', 'placeholder="ex.: contagem depois da feira"'))}</div>
+    <p class="muted" style="margin:0">Agora: <b>${cur}</b>. Ao guardar, regista a diferença como contagem.</p>
+    ${moves.length ? `<h3>Movimentos</h3><ul class="alerts">${moves.map(m => `<li><span class="pill ${m.qty > 0 ? 'ok' : ''}">${m.qty > 0 ? '+' : ''}${m.qty}</span><div class="txt">${esc(FKIND[m.kind] || m.kind)}${m.ref ? ' · ' + esc(m.ref) : ''}<small>${fmtDT(m.at)}${m.note ? ' · ' + esc(m.note) : ''}</small></div></li>`).join('')}</ul>` : ''}`,
+  {submit:'Guardar contagem', handler: async () => {
+    const d = Math.round(numv('sa-qty')) - cur;
+    if (d) await stockMove({partId:pid, variantId:vid || '', variantName:v ? v.name : '', qty:d, kind:'ajuste', note:val('sa-note').trim()});
+    closeDlg(); toast(d ? `Stock corrigido (${d > 0 ? '+' : ''}${d}).` : 'Sem alterações.'); render();
+  }});
+}
+function vStock(){
+  const rows = stockRows(), low = rows.filter(r => r.low), tot = rows.reduce((a, r) => a + Math.max(0, r.qty), 0);
+  const so = stockOrders().map(o => ({o, st:orderState(o)}));
+  const show = rows.filter(r => r.qty || r.prod || r.min || st.stockAll);
+  return `<div class="page-h"><div><div class="eyebrow">Vendas</div><h1>Artigos prontos</h1><p class="muted">${tot} artigo${tot === 1 ? '' : 's'} em stock${low.length ? ` · <b class="neg-txt">${low.length} abaixo do mínimo</b>` : ''}</p></div><div class="actions"><a class="btn" href="#venda">Venda rápida</a><button class="btn primary" data-act="stock-order">Produzir para stock</button></div></div>
+    ${so.length ? `<section class="panel"><div class="panel-h"><h2>Em produção para stock</h2></div><div class="tbl-wrap"><table><thead><tr><th>Ordem</th><th>Artigos</th><th>Pronto até</th><th>Estado</th><th></th></tr></thead><tbody>
+      ${so.map(({o, st: t}) => { const [l, c] = OSTATUS[t.status] || ['—', '']; return `<tr class="click" data-act="edit-order" data-id="${o.id}"><td class="mono">${esc(o.number)}</td><td>${(o.items || []).map(i => `${i.qty} × ${esc(i.desc)}`).join(', ')}</td><td>${fmtDate(o.due)}</td><td><span class="pill ${c}">${l}</span> <small class="muted">${t.done}/${t.total} peças</small></td><td class="r">${t.status === 'pronta' ? `<button class="btn sm primary" data-act="stock-in" data-id="${o.id}">Dar entrada no stock</button>` : ''}</td></tr>`; }).join('')}
+    </tbody></table></div></section>` : ''}
+    <section class="panel"><div class="panel-h"><h2>Stock</h2><div class="chips"><button class="chip" data-act="filter" data-k="stockAll" data-v="${st.stockAll ? '' : '1'}" aria-pressed="${!!st.stockAll}">Mostrar todos os artigos</button></div></div>
+    ${show.length ? `<div class="tbl-wrap"><table><thead><tr><th>Artigo</th><th class="r">Em stock</th><th class="r">Em produção</th><th class="r">Mínimo</th><th class="r">Preço</th><th></th></tr></thead><tbody>
+      ${show.map(r => `<tr><td>${thumbImg(r.p.thumb, 32)} <b>${esc(r.name)}</b>${r.note ? `<br><small class="muted">${esc(r.note)}</small>` : ''}</td><td class="r num ${r.qty < 0 ? 'neg-txt' : ''}"><b>${r.qty}</b></td><td class="r num">${r.prod || '—'}</td><td class="r num ${r.low ? 'neg-txt' : ''}">${r.min || '—'}</td><td class="r num">${eur(partPrice(r.p))}</td>
+        <td class="r nowrap">${r.low ? `<button class="btn sm primary" data-act="restock" data-id="${r.p.id}" data-v="${r.vid}" data-n="${r.need}">Repor ${r.need}</button> ` : `<button class="btn sm" data-act="stock-order" data-id="${r.p.id}" data-v="${r.vid}">Produzir</button> `}<button class="btn ghost sm" data-act="stock-adj" data-id="${r.p.id}" data-v="${r.vid}">Contar / histórico</button></td></tr>`).join('')}
+    </tbody></table></div>` : `<div class="empty">Ainda não há artigos em stock. Use <b>Produzir para stock</b>, ou defina um stock mínimo no artigo (Peças → editar artigo).</div>`}
+    <p class="hint muted" style="margin:0">O stock entra quando uma ordem de produção é dada como pronta e sai nas vendas rápidas e nas encomendas ("Usar do stock" na encomenda). O mínimo de cada artigo vale para cada variante.</p></section>`;
+}
+
+/* ---------- venda rápida (feiras e mercados) ---------- */
+// venda: {id, number VD-AAAA-NNN, date, at, event, lines:[{partId, variantId, variantName, desc, qty, price (com IVA), vatRate, cost}], disc, total, net, pay, cash, note}
+let CART = [];
+const PAYS = [['dinheiro', 'Dinheiro'], ['mbway', 'MB Way'], ['cartao', 'Cartão'], ['outro', 'Outro']];
+const saleEvent = () => { try{ return localStorage.getItem('saleEvent') || ''; }catch(e){ return ''; } };
+function cartTotals(disc = +CART.disc || 0){
+  const lines = CART.filter(l => l.qty > 0), gross = lines.reduce((a, l) => a + l.price * l.qty, 0), d = Math.min(Math.max(0, disc), gross), f = gross ? (gross - d) / gross : 1;
+  const net = lines.reduce((a, l) => a + l.price * l.qty * f / (1 + (+l.vatRate || 0) / 100), 0);
+  return {lines, gross:r2(gross), disc:r2(d), total:r2(gross - d), net:r2(net), units:lines.reduce((a, l) => a + l.qty, 0)};
+}
+function cartAdd(p, v){
+  const k = p.id + '|' + (v ? v.id : ''), ex = CART.find(l => l.k === k);
+  if (ex) ex.qty++;
+  else CART.push({k, partId:p.id, variantId:v ? v.id : '', variantName:v ? v.name : '', desc:p.name + (v ? ' — ' + v.name : ''), qty:1, price:r2(partPrice(p)), vatRate:vatOf(p), cost:r2(partCalc(p).cost), thumb:p.thumb || ''});
+  renderCart();
+}
+function renderCart(){
+  const box = $('#cart'); if (!box) return;
+  const t = cartTotals();
+  box.innerHTML = t.lines.length ? `<div class="cart-lines">${t.lines.map(l => `<div class="cart-l"><span class="cl-n">${esc(l.desc)}<small>${eur(l.price)}${stockQty(l.partId, l.variantId) - l.qty < 0 ? ' · <b class="neg-txt">sem stock</b>' : ''}</small></span><span class="cl-q"><button type="button" class="btn ghost sm" data-act="cart-dec" data-k="${esc(l.k)}" aria-label="Menos">−</button><b class="num">${l.qty}</b><button type="button" class="btn ghost sm" data-act="cart-inc" data-k="${esc(l.k)}" aria-label="Mais">+</button></span><b class="num cl-t">${eur(l.price * l.qty)}</b></div>`).join('')}</div>
+    <div class="cart-foot">${CART.disc ? `<span class="muted">Desconto −${eur(t.disc)}</span>` : ''}<button type="button" class="linkbtn" data-act="cart-disc">${CART.disc ? 'Mudar desconto' : 'Desconto'}</button><button type="button" class="linkbtn" data-act="cart-clear">Limpar</button></div>
+    <button type="button" class="btn primary cart-pay" data-act="cart-pay">Cobrar ${eur(t.total)} <small>${t.units} artigo${t.units === 1 ? '' : 's'}</small></button>`
+    : '<p class="muted" style="margin:0">Toque nos artigos para os juntar à venda.</p>';
+}
+function salePayDlg(){
+  const t = cartTotals(); if (!t.lines.length) return;
+  openDlg(`Cobrar ${eur(t.total)}`, `<div class="pay-grid">${PAYS.map(([k, l], i) => `<label class="pay-opt"><input type="radio" name="sp-pay" value="${k}" ${i === 0 ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div>
+    <div class="row" id="sp-cash-w">${F('sp-cash', 'Valor recebido (€)', inp('sp-cash', '', 'number', 'min="0" step="0.01" inputmode="decimal"'))}<div class="field"><label>Troco</label><b class="num" id="sp-change" style="font-size:1.4rem">—</b></div></div>
+    <div class="cash-quick">${[5, 10, 20, 50].filter(v => v >= t.total).slice(0, 3).map(v => `<button type="button" class="btn sm" data-act="sp-cash" data-v="${v}">${v} €</button>`).join('')}<button type="button" class="btn sm" data-act="sp-cash" data-v="${t.total}">Certo</button></div>
+    ${F('sp-note', 'Nota (opcional)', inp('sp-note', '', 'text', 'placeholder="ex.: cliente pediu embrulho"'))}`,
+  {submit:'Confirmar venda', input: () => {
+    const pay = (document.querySelector('[name="sp-pay"]:checked') || {}).value; $('#sp-cash-w').hidden = pay !== 'dinheiro'; document.querySelector('.cash-quick').hidden = pay !== 'dinheiro';
+    const c = numv('sp-cash'); $('#sp-change').textContent = c ? (c >= t.total ? eur(c - t.total) : 'falta ' + eur(t.total - c)) : '—';
+  }, handler: async () => {
+    const pay = (document.querySelector('[name="sp-pay"]:checked') || {}).value || 'dinheiro';
+    const sale = {id:uid(), number:nextNumber(S.sales, 'VD'), date:today(), at:new Date().toISOString(), event:saleEvent(), lines:t.lines.map(({k, thumb, ...l}) => l), disc:t.disc, gross:t.gross, total:t.total, net:t.net, pay, cash:pay === 'dinheiro' ? numv('sp-cash') || null : null, note:val('sp-note').trim()};
+    await put('sales', sale);
+    for (const l of sale.lines) await stockMove({partId:l.partId, variantId:l.variantId, variantName:l.variantName, qty:-l.qty, kind:'venda', ref:sale.number, refId:sale.id});
+    CART = []; closeDlg(); toast(`Venda ${sale.number}: ${eur(sale.total)} (${(PAYS.find(x => x[0] === pay) || [, ''])[1]}).`); render();
+  }});
+}
+async function saleCancel(id){
+  const sale = S.sales.find(x => x.id === id); if (!sale) return;
+  for (const m of S.fstock.filter(m => m.refId === id && m.kind === 'venda')) await del('fstock', m.id);
+  await del('sales', id); toast(`Venda ${sale.number} anulada; os artigos voltaram ao stock.`); render();
+}
+function vSale(){
+  const arts = S.parts.filter(isArt).filter(p => hasFixed(p) || true).sort((a, b) => (stockAny(b.id) - stockAny(a.id)) || a.name.localeCompare(b.name, 'pt'));
+  const ev = saleEvent(), day = st.saleDay || today();
+  const sales = S.sales.filter(x => x.date === day).sort((a, b) => (b.at || '').localeCompare(a.at || ''));
+  const by = k => sales.reduce((m, x) => (m[x[k] || ''] = (m[x[k] || ''] || 0) + x.total, m), {});
+  const tot = sales.reduce((a, x) => a + x.total, 0), units = sales.reduce((a, x) => a + x.lines.reduce((b, l) => b + l.qty, 0), 0);
+  const tile = p => { const vs = variantsOf(p), q = vs.length ? vs.reduce((a, v) => a + stockQty(p.id, v.id), 0) + stockQty(p.id, '') : stockQty(p.id, ''); return `<button type="button" class="pos-tile" data-act="pos-add" data-id="${p.id}">${p.thumb ? `<img src="${esc(p.thumb)}" alt="">` : `<span class="pos-ph">${serraSvg('currentColor', 22)}</span>`}<b>${esc(p.name)}</b><span class="pos-p num">${eur(partPrice(p))}</span><small class="${q > 0 ? '' : 'neg-txt'}">${q > 0 ? q + ' em stock' : 'sem stock'}${vs.length ? ` · ${vs.length} variantes` : ''}</small></button>`; };
+  setTimeout(renderCart, 0);
+  return `<div class="page-h"><div><div class="eyebrow">Vendas</div><h1>Venda rápida</h1><p class="muted">Registo interno de vendas em feiras e mercados (não emite fatura). Desconta do stock de artigos prontos.</p></div><div class="actions"><a class="btn" href="#stock">Artigos prontos</a></div></div>
+    <div class="row pos-ev">${F('pos-event', 'Feira ou local', inp('pos-event', ev, 'text', 'placeholder="ex.: Mercado de Natal de Braga"'))}</div>
+    <div class="pos"><section class="pos-grid">${arts.length ? arts.map(tile).join('') : '<div class="empty">Ainda não há artigos. Crie-os em Peças.</div>'}</section>
+      <aside class="panel pos-cart"><h2>Venda</h2><div id="cart"></div></aside></div>
+    <section class="panel"><div class="panel-h"><div><h2>Vendas de ${day === today() ? 'hoje' : fmtDate(day)}</h2><small class="muted">${sales.length} venda${sales.length === 1 ? '' : 's'} · ${units} artigos · <b>${eur(tot)}</b>${Object.keys(by('pay')).length ? ' · ' + Object.entries(by('pay')).map(([k, v]) => `${(PAYS.find(x => x[0] === k) || [, k])[1]} ${eur(v)}`).join(' · ') : ''}</small></div><input type="date" id="pos-day" value="${day}" aria-label="Dia" style="max-width:170px"></div>
+      ${sales.length ? `<div class="tbl-wrap"><table><thead><tr><th>Nº</th><th>Hora</th><th>Artigos</th><th>Local</th><th>Pagamento</th><th class="r">Total</th><th></th></tr></thead><tbody>
+        ${sales.map(x => `<tr><td class="mono">${esc(x.number)}</td><td>${(x.at || '').slice(11, 16)}</td><td>${x.lines.map(l => `${l.qty} × ${esc(l.desc)}`).join(', ')}${x.note ? `<br><small class="muted">${esc(x.note)}</small>` : ''}</td><td>${esc(x.event || '—')}</td><td>${(PAYS.find(p => p[0] === x.pay) || [, x.pay])[1]}</td><td class="r num"><b>${eur(x.total)}</b>${x.disc ? `<br><small class="muted">desc. ${eur(x.disc)}</small>` : ''}</td><td class="r"><button class="btn ghost sm danger" data-act="sale-cancel" data-id="${x.id}">Anular</button></td></tr>`).join('')}
+      </tbody></table></div>` : '<div class="empty">Sem vendas neste dia.</div>'}</section>`;
+}
+function salesPanel(){
+  const per = st.profPer || 'ano', t = today(), from = per === 'mes' ? t.slice(0, 7) + '-01' : per === '3m' ? addDaysStr(t, -91) : per === 'ano' ? t.slice(0, 4) + '-01-01' : '';
+  const ss = S.sales.filter(x => !from || x.date >= from); if (!ss.length) return '';
+  const ev = {}; ss.forEach(x => { const k = x.event || 'Sem local', e = ev[k] = ev[k] || {n:0, units:0, total:0, net:0, cost:0, days:new Set()}; e.n++; e.total += x.total; e.net += x.net; e.cost += x.lines.reduce((a, l) => a + (+l.cost || 0) * l.qty, 0); e.units += x.lines.reduce((a, l) => a + l.qty, 0); e.days.add(x.date); });
+  return `<section class="panel"><div class="panel-h"><h2>Vendas rápidas por feira ou local</h2><span class="muted">${PROF_PER[per]}</span></div><div class="tbl-wrap"><table><thead><tr><th>Local</th><th class="r">Dias</th><th class="r">Vendas</th><th class="r">Artigos</th><th class="r">Recebido</th><th class="r">Sem IVA</th><th class="r">Lucro</th></tr></thead><tbody>
+    ${Object.entries(ev).sort((a, b) => b[1].total - a[1].total).map(([k, e]) => `<tr><td>${esc(k)}</td><td class="r num">${e.days.size}</td><td class="r num">${e.n}</td><td class="r num">${e.units}</td><td class="r num">${eur(e.total)}</td><td class="r num">${eur(e.net)}</td><td class="r num ${e.net - e.cost < 0 ? 'neg-txt' : ''}"><b>${eur(e.net - e.cost)}</b></td></tr>`).join('')}
+  </tbody></table></div><p class="hint muted" style="margin:0">Lucro = valor sem IVA − custo de produção do artigo no momento da venda.</p></section>`;
+}
+
+/* ---------- página da encomenda para o cliente e avisos ---------- */
+const TRACK = {CTT:c => `https://appserver.ctt.pt/CustomerArea/PublicArea_Detail?ObjectCodeInput=${encodeURIComponent(c)}&SearchInput=${encodeURIComponent(c)}`, 'CTT Expresso':c => `https://appserver.ctt.pt/CustomerArea/PublicArea_Detail?ObjectCodeInput=${encodeURIComponent(c)}&SearchInput=${encodeURIComponent(c)}`, DPD:c => `https://tracking.dpd.pt/track-and-trace?reference=${encodeURIComponent(c)}`, GLS:c => `https://gls-group.com/PT/pt/seguir-envio?match=${encodeURIComponent(c)}`};
+const trackUrl = sh => !sh || !sh.code ? '' : sh.url || (TRACK[sh.carrier] ? TRACK[sh.carrier](sh.code) : '');
+const orderShareUrl = o => location.origin + location.pathname + '#pedido=' + o.share.token;
+function orderSnap(o){
+  const s = settings(), t = orderState(o), sh = o.ship || {};
+  const steps = [['recebida', 'Encomenda recebida', true], ['producao', 'Em produção', ['em_producao', 'acabamento', 'pronta', 'entregue'].includes(t.status)], ['pronta', 'Pronta', ['pronta', 'entregue'].includes(t.status) || !!sh.code], ['enviada', sh.code ? 'Enviada' : 'Entregue', !!sh.code || t.status === 'entregue']];
+  if (sh.code) steps.push(['entregue', 'Entregue', t.status === 'entregue']);
+  return {number:o.number, client:(clientName(o) || '').split(' ')[0], date:o.date, due:o.due, status:t.status, cancelled:o.closed === 'cancelada', pct:Math.round(t.pct * 100),
+    steps:steps.map(([k, l, d]) => ({k, l, d})), items:(o.items || []).map(it => ({desc:it.desc, qty:+it.qty || 1})), deliveredAt:o.deliveredAt || '',
+    ship:sh.code ? {carrier:sh.carrier || '', code:sh.code, url:trackUrl(sh), at:sh.at || ''} : null,
+    company:{name:s.company, brand:isBrand(s), color:docColor(s), email:s.cEmail, phone:s.cPhone, web:s.cWeb, nif:s.cNif, logo:isBrand(s) ? '' : s.logo}};
+}
+async function orderLink(o){
+  o = cp(S.orders.find(x => x.id === o.id) || o);
+  if (!o.share) o.share = {token:shareToken(), at:new Date().toISOString()};
+  o.share.snap = orderSnap(o); await put('orders', o); return o;
+}
+// mantém atualizada a página pública das encomendas partilhadas (o estado depende das impressões e dos acabamentos)
+let syncT = 0;
+function syncOrderShares(){ clearTimeout(syncT); syncT = setTimeout(async () => {
+  if (!WS || !online) return;
+  for (const o of S.orders.filter(o => o.share && o.share.token)){ const sn = orderSnap(o); if (JSON.stringify(sn) !== JSON.stringify(o.share.snap)) await put('orders', {...o, share:{...o.share, snap:sn}}).catch(() => {}); }
+}, 1500); }
+const NOTICE = {pronta:'Pronta (levantar ou combinar entrega)', enviada:'Enviada (com seguimento)', estado:'Ponto de situação (com link)'};
+function noticeText(o, kind){
+  const first = (clientName(o) || '').split(' ')[0], co = isBrand() ? 'Serras3D' : settings().company, link = o.share ? orderShareUrl(o) : '', sh = o.ship || {};
+  const hi = `Olá${first ? ' ' + first : ''}!`;
+  if (kind === 'pronta') return `${hi} A sua encomenda ${o.number} está pronta. ${orderMoney(o).due > .004 ? `Falta pagar ${eur(orderMoney(o).due)}. ` : ''}Diga-me quando lhe dá jeito levantar ou se prefere que a envie.${link ? ` Acompanhe aqui: ${link}` : ''} Obrigado! ${co}`;
+  if (kind === 'enviada') return `${hi} A sua encomenda ${o.number} foi enviada${sh.carrier ? ' por ' + sh.carrier : ''}.${sh.code ? ` Código de seguimento: ${sh.code}.` : ''}${trackUrl(sh) ? ` Pode seguir o envio aqui: ${trackUrl(sh)}` : ''}${link ? ` Estado da encomenda: ${link}` : ''} Obrigado! ${co}`;
+  const t = orderState(o);
+  return `${hi} Ponto de situação da encomenda ${o.number}: ${OSTATUS[t.status][0].toLowerCase()}${t.total ? ` (${t.done} de ${t.total} peças impressas)` : ''}. Prazo previsto: ${fmtDate(o.due)}.${link ? ` Pode acompanhar aqui: ${link}` : ''} ${co}`;
+}
+function noticeDlg(o, kind){
+  o = S.orders.find(x => x.id === o.id) || o;
+  const cl = S.clients.find(c => c.id === o.clientId) || {}, phone = String(cl.phone || '').replace(/\D/g, ''), wa = phone ? (phone.length === 9 ? '351' + phone : phone) : '';
+  kind = kind || (o.ship && o.ship.code ? 'enviada' : orderState(o).status === 'pronta' ? 'pronta' : 'estado');
+  openDlg(`Avisar o cliente · ${o.number}`, `${F('nt-kind', 'Mensagem', sel('nt-kind', Object.entries(NOTICE), kind))}
+    ${F('nt-msg', 'Texto', `<textarea id="nt-msg" style="min-height:130px">${esc(noticeText(o, kind))}</textarea>`)}
+    <div class="actions" style="justify-content:flex-start;flex-wrap:wrap"><button type="button" class="btn" data-act="nt-send" data-via="whatsapp" data-to="${esc(wa)}">WhatsApp${wa ? '' : ' (escolher contacto)'}</button>${cl.email ? `<button type="button" class="btn" data-act="nt-send" data-via="email" data-to="${esc(cl.email)}">Email</button>` : ''}<button type="button" class="btn" data-act="nt-send" data-via="copia">Copiar</button></div>
+    ${o.share ? '' : '<p class="muted" style="margin:0;font-size:.82rem">Dica: crie o link de acompanhamento ("Link para o cliente") para a mensagem levar o estado da encomenda.</p>'}
+    ${(o.notices || []).length ? `<p class="muted" style="margin:0;font-size:.82rem">Avisos enviados: ${o.notices.map(n => `${NOTICE[n.kind] ? NOTICE[n.kind].split(' (')[0] : n.kind} a ${fmtDT(n.at)}`).join(' · ')}</p>` : ''}`,
+  {submit:'', input: e => { if (e && e.target && e.target.id === 'nt-kind') $('#nt-msg').value = noticeText(o, val('nt-kind')); }});
+  noticeDlg.o = o;
+}
+function orderShareDlg(o){
+  const url = orderShareUrl(o), msg = `Olá${clientName(o) ? ' ' + clientName(o).split(' ')[0] : ''}! Pode acompanhar a sua encomenda ${o.number} aqui: ${url}`;
+  openDlg(`Link de acompanhamento · ${o.number}`, `<p style="margin:0">O cliente vê o estado da encomenda (recebida, em produção, pronta, enviada), o prazo, os artigos e o seguimento do envio. Não vê valores, custos nem notas internas. A página atualiza-se sozinha.</p>
+    <div class="field"><label for="osh-url">Link</label><input id="osh-url" readonly value="${esc(url)}"></div>
+    <div class="actions" style="justify-content:flex-start;flex-wrap:wrap"><button type="button" class="btn" data-act="osh-copy">Copiar link</button><a class="btn" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(msg)}">Enviar por WhatsApp</a></div>`,
+  {submit:'', extra:`<div class="actions"><button type="button" class="btn danger" data-act="osh-off" data-id="${o.id}">Desativar link</button></div>`});
+}
+async function publicOrder(token){
+  document.body.classList.add('auth-mode', 'pub-mode');
+  const box = $('#auth'); box.hidden = false; $('#app').hidden = true;
+  box.innerHTML = '<div class="pub"><p class="muted">A abrir a encomenda…</p></div>';
+  let r;
+  try{ const {data, error} = await sb.rpc('order_public', {p_token:token}); if (error) throw error; r = data; }
+  catch(e){ box.innerHTML = '<div class="pub"><h1>Sem ligação</h1><p>Não foi possível abrir a encomenda. Verifique a ligação à internet e tente de novo.</p><button class="btn" onclick="location.reload()">Tentar de novo</button></div>'; return; }
+  if (!r || !r.snap){ box.innerHTML = '<div class="pub"><h1>Encomenda indisponível</h1><p>Este link já não está ativo. Contacte quem lhe enviou o link.</p></div>'; return; }
+  const o = r.snap, co = o.company || {};
+  document.title = `Encomenda ${o.number} · ${co.brand ? 'Serras3D' : co.name || ''}`;
+  if (co.color) box.style.setProperty('--accent', co.color);
+  const cur = o.steps.filter(x => x.d).length - 1;
+  box.innerHTML = `<div class="pub">${pubHead(co)}
+    <h1>Encomenda ${esc(o.number)}</h1><p class="muted" style="margin-top:-6px">${o.client ? 'Olá ' + esc(o.client) + '! ' : ''}Encomenda de ${fmtDate(o.date)}.</p>
+    ${o.cancelled ? '<div class="badbox">Esta encomenda foi cancelada.</div>' : `<ol class="otrack">${o.steps.map((x, i) => `<li class="${x.d ? 'done' : ''} ${i === cur ? 'cur' : ''}"><span></span>${esc(x.l)}</li>`).join('')}</ol>`}
+    <div class="pub-box">${o.status === 'entregue' ? `<b>Entregue${o.deliveredAt ? ' a ' + fmtDate(o.deliveredAt) : ''}.</b> Obrigado pela preferência!` : o.ship ? `<b>Enviada${o.ship.carrier ? ' por ' + esc(o.ship.carrier) : ''}.</b> Código de seguimento: <b class="mono">${esc(o.ship.code)}</b>${o.ship.url ? `<br><a class="btn primary" style="margin-top:10px" target="_blank" rel="noopener" href="${esc(o.ship.url)}">Seguir o envio</a>` : ''}` : o.status === 'pronta' ? '<b>A sua encomenda está pronta!</b> Vamos combinar consigo a entrega ou o levantamento.' : `Prazo previsto: <b>${fmtDate(o.due)}</b>${o.pct ? ` · ${o.pct}% das peças já impressas` : ''}.`}</div>
+    <h2>Artigos</h2><ul class="pub-items">${o.items.map(i => `<li><span>${esc(i.desc)}</span><b class="num">× ${i.qty}</b></li>`).join('')}</ul>
+    <p class="muted" style="font-size:.85rem">Dúvidas? ${esc([co.phone, co.email].filter(Boolean).join(' · ') || 'Contacte-nos.')}</p></div>`;
 }
 
 /* ---------- arrastar impressões planeadas no gráfico ---------- */
@@ -3270,12 +3547,40 @@ document.addEventListener('click', async e => {
         try{ const n = await thermalPrintLabels(os, val('ol-mode'), Math.min(20, Math.max(1, Math.round(numv('ol-vol')))), false); toast(`${n} etiqueta${n === 1 ? '' : 's'} enviada${n === 1 ? '' : 's'} para a impressora.`); }
         catch(e){ console.error(e); toast((e.message || String(e)) + ' Pode configurar a impressora ou usar o PDF.'); }
         finally{ b.disabled = false; b.textContent = 'Imprimir na térmica'; } break; }
+      case 'stock-order': stockOrderDlg(b.dataset.id, b.dataset.v); break;
+      case 'restock': stockOrderDlg(b.dataset.id, b.dataset.v, +b.dataset.n || 1); break;
+      case 'stock-adj': stockAdjustDlg(b.dataset.id, b.dataset.v || ''); break;
+      case 'stock-in': { const o = S.orders.find(x => x.id === b.dataset.id); if (!o) break; b.disabled = true; const n = await stockIn(o); closeDlg(); toast(`${n.number}: deu entrada no stock.`); render(); break; }
+      case 'use-stock': case 'unuse-stock': { const cur = orderForm.current && orderForm.current(); if (!cur) break; await orderForm.save(); const n = await useStock(cur, b.dataset.line, b.dataset.act === 'unuse-stock'); toast(b.dataset.act === 'unuse-stock' ? 'Artigos devolvidos ao stock.' : 'Artigos tirados do stock: já não entram na produção.'); orderForm(n); break; }
+      case 'order-link': { const cur = await orderForm.save(); const n = cur.share ? cur : await orderLink(cur); orderShareDlg(n); break; }
+      case 'notify-order': { const o = S.orders.find(x => x.id === b.dataset.id); if (o) noticeDlg(o); break; }
+      case 'order-notify': { const cur = await orderForm.save(); noticeDlg(cur); break; }
+      case 'osh-copy': { const u = $('#osh-url'); u.select(); try{ await navigator.clipboard.writeText(u.value); toast('Link copiado.'); }catch(e){ document.execCommand('copy'); } break; }
+      case 'osh-off': { const o = S.orders.find(x => x.id === b.dataset.id); if (o){ const n = cp(o); delete n.share; await put('orders', n); closeDlg(); toast('Link desativado.'); } break; }
+      case 'nt-send': { const o = noticeDlg.o, msg = val('nt-msg'), via = b.dataset.via, to = b.dataset.to || '', kind = val('nt-kind');
+        if (via === 'whatsapp') window.open(`https://wa.me/${to}?text=${encodeURIComponent(msg)}`, '_blank', 'noopener');
+        else if (via === 'email') location.href = `mailto:${to}?subject=${encodeURIComponent('Encomenda ' + o.number)}&body=${encodeURIComponent(msg)}`;
+        else { try{ await navigator.clipboard.writeText(msg); }catch(e){} }
+        const fresh = cp(S.orders.find(x => x.id === o.id) || o); fresh.notices = [...(fresh.notices || []), {kind, via, at:new Date().toISOString()}]; await put('orders', fresh);
+        closeDlg(); toast(via === 'copia' ? 'Mensagem copiada. Aviso registado.' : 'Aviso registado.'); render(); break; }
+      case 'pos-add': { const p = S.parts.find(x => x.id === b.dataset.id); if (!p) break; const vs = variantsOf(p);
+        if (!vs.length){ cartAdd(p); break; }
+        openDlg(p.name, `<div class="pos-vars">${vs.map(v => `<button type="button" class="btn" data-act="pos-addv" data-id="${p.id}" data-v="${v.id}">${esc(v.name)}<small>${stockQty(p.id, v.id)} em stock</small></button>`).join('')}</div>`, {submit:''}); break; }
+      case 'pos-addv': { const p = S.parts.find(x => x.id === b.dataset.id), v = variantsOf(p).find(x => x.id === b.dataset.v); closeDlg(); cartAdd(p, v); break; }
+      case 'cart-inc': case 'cart-dec': { const l = CART.find(x => x.k === b.dataset.k); if (l){ l.qty += b.dataset.act === 'cart-inc' ? 1 : -1; if (l.qty <= 0) CART.splice(CART.indexOf(l), 1); } renderCart(); break; }
+      case 'cart-clear': CART = []; renderCart(); break;
+      case 'cart-disc': { const t = cartTotals(0); openDlg('Desconto na venda', `${F('cd-v', 'Desconto (€)', inp('cd-v', CART.disc || '', 'number', 'min="0" step="0.5" inputmode="decimal"'))}<div class="cash-quick">${[5, 10, 15, 20].map(p => `<button type="button" class="btn sm" data-act="cd-pct" data-v="${r2(t.gross * p / 100)}">${p}% (${eur(t.gross * p / 100)})</button>`).join('')}</div>`, {submit:'Aplicar', handler: () => { CART.disc = Math.max(0, numv('cd-v')); closeDlg(); renderCart(); }}); break; }
+      case 'cd-pct': $('#cd-v').value = b.dataset.v; break;
+      case 'cart-pay': salePayDlg(); break;
+      case 'sp-cash': $('#sp-cash').value = b.dataset.v; onInput && onInput(); break;
+      case 'sale-cancel': { const x = S.sales.find(y => y.id === b.dataset.id); if (!x) break; confirmDlg(`Anular a venda ${x.number}?`, `Valor: ${eur(x.total)}. Os artigos voltam ao stock.`, 'Anular venda', () => saleCancel(x.id)); break; }
       case 'use-eta': { $('#q-delivery').value = b.dataset.v; onInput && onInput(); break; }
       case 'pt-sugg': { $('#pt-sell').value = r2(partCalc({...partForm.read(), price:null}).price).toFixed(2); onInput && onInput(); break; }
       case 'file-get': fileGet(FILESV[b.dataset.px][+b.dataset.i]); break;
       case 'file-rm': { const px = b.dataset.px, f = FILESV[px].splice(+b.dataset.i, 1)[0]; if (f && FILESNEW.includes(f.path)){ FILESNEW.splice(FILESNEW.indexOf(f.path), 1); sb.storage.from(BUCKET).remove([f.path]).catch(() => {}); } $(`#${px}-files`).innerHTML = filesList(px); break; }
       case 'img-rm': IMGV[b.dataset.px] = ''; imgRefresh(b.dataset.px); break;
       case 'add-comp': { const w = document.createElement('div'); w.innerHTML = artigoForm.compRow(); $('#ar-comps').append(w.firstElementChild); onInput && onInput(); break; }
+      case 'add-var': { const w = document.createElement('div'); w.innerHTML = artigoForm.varRow(); $('#ar-vars').append(w.firstElementChild); w.firstElementChild; $('#ar-vars .var-row:last-child input').focus(); break; }
       case 'add-cost': { const w = document.createElement('div'); w.innerHTML = artigoForm.costRow(); $('#ar-costs').append(w.firstElementChild); onInput && onInput(); break; }
       case 'new-art': artigoForm(); break;
       case 'new-printer': printerForm(); break;
@@ -3422,7 +3727,7 @@ document.addEventListener('submit', async e => {
   }
 });
 document.addEventListener('input', e => {
-  if (e.target.closest('#dlg') && onInput) onInput();
+  if (e.target.closest('#dlg') && onInput) onInput(e);
   if (e.target.id === 'f-month' && e.target.value){ st.month = e.target.value; render(); }
   if (e.target.id === 'f-part-q' || e.target.id === 'f-client-q'){
     const id = e.target.id, pos = e.target.selectionStart; st[id === 'f-part-q' ? 'partQ' : 'clientQ'] = e.target.value; render();
@@ -3434,6 +3739,8 @@ document.addEventListener('change', e => {
   if (e.target.id === 'f-printer'){ st.repPrinter = e.target.value; render(); }
   if (e.target.id === 'f-part-client'){ st.partClient = e.target.value; render(); }
   if (e.target.id === 's-logo' && e.target.files[0]) readLogo(e.target.files[0]);
+  if (e.target.id === 'pos-event'){ try{ localStorage.setItem('saleEvent', e.target.value.trim()); }catch(_){} }
+  if (e.target.id === 'pos-day'){ st.saleDay = e.target.value || today(); render(); }
   if (/-fileup$/.test(e.target.id) && e.target.files.length){ const fs = [...e.target.files]; e.target.value = ''; filesUpload(e.target.id.replace(/-fileup$/, ''), fs); }
   if (/-img-file$/.test(e.target.id) && e.target.files[0]){ const f = e.target.files[0]; e.target.value = ''; readItemImage(f, e.target.id.replace(/-img-file$/, '')); }
   if (e.target.id === 'backup-file' && e.target.files[0]){ const f = e.target.files[0]; e.target.value = ''; importBackupFile(f); }
