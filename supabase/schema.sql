@@ -208,3 +208,27 @@ grant execute on function public.quote_accept(text, text, text) to anon, authent
 --  private.backup_mail, funções backup_mail_get/set (app), backup_mail_targets,
 --  backup_mail_done e backup_cron_ok (só service_role), segredo
 --  'backup_cron_secret' no Vault e tarefa cron 'copia-semanal-email')
+
+-- ---------------------------------------------------------------
+-- Ficheiros do catálogo (STL, 3MF…): bucket privado "ficheiros"
+-- caminho: <workspace_id>/<id da peça>/<nome>; só membros da empresa
+-- ---------------------------------------------------------------
+insert into storage.buckets (id, name, public, file_size_limit)
+values ('ficheiros', 'ficheiros', false, 52428800)
+on conflict (id) do nothing;
+
+create or replace function private.ws_of_path(p text) returns uuid
+language sql immutable as $$
+  select case when split_part(p, '/', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+              then split_part(p, '/', 1)::uuid end
+$$;
+
+create policy "ficheiros: membros leem" on storage.objects for select to authenticated
+  using (bucket_id = 'ficheiros' and private.is_member(private.ws_of_path(name)));
+create policy "ficheiros: membros enviam" on storage.objects for insert to authenticated
+  with check (bucket_id = 'ficheiros' and private.is_member(private.ws_of_path(name)));
+create policy "ficheiros: membros alteram" on storage.objects for update to authenticated
+  using (bucket_id = 'ficheiros' and private.is_member(private.ws_of_path(name)))
+  with check (bucket_id = 'ficheiros' and private.is_member(private.ws_of_path(name)));
+create policy "ficheiros: membros apagam" on storage.objects for delete to authenticated
+  using (bucket_id = 'ficheiros' and private.is_member(private.ws_of_path(name)));
