@@ -1056,7 +1056,7 @@ function orderForm(o){
     <div class="field"><label>Embalagem e materiais da entrega</label>${stockEditor('o', o.packs || [])}<span class="hint">${(o.stockUses || []).length ? `Já descontado do stock na entrega: ${esc(stockText(o.stockUses))}.` : 'São descontados do stock quando a encomenda é marcada como entregue.'}</span></div>
     ${F('o-notes', 'Notas', `<textarea id="o-notes">${esc(o.notes)}</textarea>`)}
     ${jobs.length ? `<h3>Impressões registadas</h3><ul class="alerts">${jobs.map(j => `<li><span class="pill ${j.result === 'sucesso' ? 'ok' : 'bad'}">${j.result === 'sucesso' ? 'OK' : 'Falha'}</span><div class="txt">${esc(j.name)}<small>${fmtDate(j.date)} · ${j.qty || 1} un. · ${hm(j.hours)} · ${num(j.grams)} g</small></div></li>`).join('')}</ul>` : ''}`,
-  {wide:true, extra:`<div class="actions"><button type="button" class="btn danger" data-act="del" data-col="orders" data-id="${o.id}">Eliminar</button><button type="button" class="btn" data-act="order-pdf" data-kind="encomenda">PDF da encomenda</button><button type="button" class="btn" data-act="order-pdf" data-kind="entrega">Comprovativo de entrega</button><button type="button" class="btn" data-act="olabels" data-id="${o.id}">Etiquetas A5</button>${stt.toPlan && stt.open ? `<button type="button" class="btn" data-act="plan-order" data-id="${o.id}">Planear produção</button>` : ''}</div>`,
+  {wide:true, extra:`<div class="actions"><button type="button" class="btn danger" data-act="del" data-col="orders" data-id="${o.id}">Eliminar</button><button type="button" class="btn" data-act="order-pdf" data-kind="encomenda">PDF da encomenda</button><button type="button" class="btn" data-act="order-pdf" data-kind="entrega">Comprovativo de entrega</button><button type="button" class="btn" data-act="olabels" data-id="${o.id}">Etiquetas</button>${stt.toPlan && stt.open ? `<button type="button" class="btn" data-act="plan-order" data-id="${o.id}">Planear produção</button>` : ''}</div>`,
    handler: async () => { await orderForm.save(); closeDlg(); toast('Encomenda guardada.'); }});
   orderForm.save = async () => {
     const closed = val('o-closed');
@@ -1220,7 +1220,7 @@ function vOrders(){
   const chip = (v, l) => `<button class="chip" data-act="filter" data-k="oFilter" data-v="${v}" aria-pressed="${f === v}">${l}</button>`;
   const openVal = S.orders.filter(o => orderState(o).open).reduce((a, o) => a + (+o.total || 0), 0);
   const dueAll = S.orders.filter(o => orderState(o).status !== 'cancelada').reduce((a, o) => a + orderMoney(o).due, 0);
-  return `<div class="head"><div><div class="eyebrow">Vendas</div><h1>Encomendas</h1><p>Em curso: <span class="num">${eur(openVal)}</span> · por receber: <span class="num">${eur(dueAll)}</span></p></div>${S.orders.length ? '<div class="actions"><button class="btn" data-act="olabels">Etiquetas A5</button></div>' : ''}</div>
+  return `<div class="head"><div><div class="eyebrow">Vendas</div><h1>Encomendas</h1><p>Em curso: <span class="num">${eur(openVal)}</span> · por receber: <span class="num">${eur(dueAll)}</span></p></div>${S.orders.length ? '<div class="actions"><button class="btn" data-act="olabels">Etiquetas</button></div>' : ''}</div>
     ${toConvert.length ? `<section class="panel"><div class="panel-h"><h2>Orçamentos aceites por converter</h2></div><ul class="alerts">${toConvert.map(q => `<li><span class="pill ok">Aceite</span><div class="txt">${esc(q.number)} · ${esc(clientName(q) || 'sem cliente')}<small>${eur(calcQuote(q).total)} · prazo ${+q.deliveryDays ? q.deliveryDays + ' dias úteis' : 'não definido'}</small></div><button class="btn sm primary" data-act="convert" data-id="${q.id}">Converter em encomenda</button></li>`).join('')}</ul></section>` : ''}
     <div class="chips">${chip('curso', 'Em curso')}${chip('pronta', 'Prontas')}${chip('entregue', 'Entregues')}${chip('cancelada', 'Canceladas')}${chip('todas', 'Todas')}</div>
     ${rows.length ? `<div class="tbl-wrap"><table><thead><tr><th>Nº</th><th>Cliente</th><th>Peças</th><th>Prazo</th><th style="width:150px">Produção</th><th>Estado</th><th>Pagamento</th><th class="r">Total</th></tr></thead><tbody>
@@ -1962,13 +1962,13 @@ function spoolForm(s){
     await put('spools', s); closeDlg(); toast(isNew ? 'Bobine adicionada.' : 'Bobine atualizada.');
   }});
 }
-/* ---------- etiquetas A5 das encomendas (identificar as peças prontas) ---------- */
+/* ---------- etiquetas das encomendas em papel térmico de 80 mm (identificar as peças prontas) ---------- */
 const orderUrl = o => location.origin + location.pathname + '#encomenda=' + encodeURIComponent(o.id);
 function orderLabelsDlg(only){
   const list = S.orders.map(o => ({o, s:orderState(o)})).filter(({o, s}) => only ? o.id === only : s.status !== 'cancelada' && s.status !== 'entregue')
     .sort((a, b) => (a.o.due || '9').localeCompare(b.o.due || '9'));
   if (!list.length){ toast('Não há encomendas por entregar.'); return; }
-  openDlg(only ? `Etiquetas da encomenda ${list[0].o.number}` : 'Etiquetas A5 das encomendas', `<p style="margin:0">Etiquetas em folha A5 (uma por página) para colar na caixa ou no saco das peças prontas. O código QR abre a encomenda na aplicação.</p>
+  openDlg(only ? `Etiquetas da encomenda ${list[0].o.number}` : 'Etiquetas das encomendas', `<p style="margin:0">Etiquetas para impressora térmica de <b>80 mm</b> (uma etiqueta por corte, com a altura que o conteúdo precisar), para colar na caixa ou no saco das peças prontas. O código QR abre a encomenda na aplicação. Ao imprimir, escolha a impressora térmica e o tamanho real (100%).</p>
     <div class="row">${F('ol-mode', 'Tipo de etiqueta', sel('ol-mode', [['enc', 'Uma por encomenda, com a lista de peças'], ['peca', 'Uma por peça (cada linha da encomenda)']], 'enc'))}<div class="field" id="ol-vol-w"><label for="ol-vol">Volumes por encomenda</label>${inp('ol-vol', 1, 'number', 'min="1" max="20" step="1"')}<span class="hint">Imprime "Volume 1 de 2", "2 de 2"…</span></div></div>
     ${only ? `<input type="checkbox" data-ol="${only}" checked hidden>` : `<div class="lb-list">${list.map(({o, s}) => `<label class="check"><input type="checkbox" data-ol="${o.id}" ${s.status === 'pronta' ? 'checked' : ''}> <b class="mono">${esc(o.number)}</b> ${esc(clientName(o) || 'Sem cliente')} <span class="pill ${OSTATUS[s.status][1]}">${OSTATUS[s.status][0]}</span></label>`).join('')}</div>`}
     <p class="muted" id="ol-out" style="margin:0"></p>`,
@@ -1976,7 +1976,7 @@ function orderLabelsDlg(only){
     $('#ol-vol-w').hidden = val('ol-mode') !== 'enc';
     const os = [...document.querySelectorAll('[data-ol]:checked')].map(i => S.orders.find(o => o.id === i.dataset.ol)).filter(Boolean);
     const n = val('ol-mode') === 'enc' ? os.length * Math.max(1, Math.round(numv('ol-vol'))) : os.reduce((a, o) => a + (o.items || []).length, 0);
-    $('#ol-out').textContent = `${n} etiqueta${n === 1 ? '' : 's'} (folhas A5)`;
+    $('#ol-out').textContent = `${n} etiqueta${n === 1 ? '' : 's'} (papel térmico 80 mm)`;
   }, handler: async () => {
     const os = [...document.querySelectorAll('[data-ol]:checked')].map(i => S.orders.find(o => o.id === i.dataset.ol)).filter(Boolean);
     if (!os.length){ toast('Escolha pelo menos uma encomenda.'); return; }
@@ -1985,66 +1985,78 @@ function orderLabelsDlg(only){
     await downloads.save({filename:(os.length === 1 ? `etiquetas-${os[0].number}` : `etiquetas-encomendas-${today()}`) + '.pdf', data:doc.output('blob')}); closeDlg(); toast('PDF das etiquetas criado.');
   }});
 }
+// papel térmico de 80 mm: área impressa ~72 mm; só preto (sem fundos de cor); cada etiqueta é uma página com a altura do conteúdo
 function orderLabelsPdf(jsPDF, qrcode, orders, mode, vols){
-  const s = settings(), doc = new jsPDF({unit:'mm', format:'a5', compress:true}), W = 148, H = 210, M = 10, acc = hexRgb(s.pdfColor), ink = [28, 34, 32], grey = [104, 114, 110];
-  const T = (t, x, y, o) => doc.text(pdfT(t), x, y, o), font = (z, st = 'normal', c = ink) => { doc.setFont('helvetica', st); doc.setFontSize(z); doc.setTextColor(...c); };
-  const fit = (t, w, z, st = 'bold') => { font(z, st); while (z > 9 && doc.getTextWidth(pdfT(t)) > w){ z -= 1; doc.setFontSize(z); } return z; };
-  const img = (src, x, y, w, h) => { try{ const p = doc.getImageProperties(src), r = Math.min(w / p.width, h / p.height); doc.addImage(src, p.fileType || 'PNG', x + (w - p.width * r) / 2, y + (h - p.height * r) / 2, p.width * r, p.height * r); return true; }catch(e){ return false; } };
-  let first = true;
-  const page = () => { if (!first) doc.addPage('a5'); first = false; };
-  // cabeçalho comum: empresa, nº da encomenda, cliente, prazo, QR
-  const head = (o, sub) => {
-    doc.setFillColor(...acc); doc.rect(0, 0, W, 9, 'F'); font(9, 'bold', [255, 255, 255]); T(s.company, M, 6); if (sub){ font(9, 'bold', [255, 255, 255]); T(sub, W - M, 6, {align:'right'}); }
-    const qs = 34; drawQR(doc, qrcode, orderUrl(o), W - M - qs + 2, 12, qs);
-    font(8, 'bold', acc); T('ENCOMENDA', M, 19);
-    fit(o.number, W - 2 * M - qs, 30); T(o.number, M, 31);
-    font(8, 'bold', acc); T('CLIENTE', M, 40);
-    const cn = clientName(o) || '—'; const z = fit(cn, W - 2 * M - qs, 20); T(cn, M, 48);
-    doc.setDrawColor(...acc); doc.setLineWidth(.6); doc.line(M, 53, W - M, 53);
-    const due = o.due ? longDate(o.due) : 'A combinar', tot = (o.items || []).reduce((a, i) => a + (+i.qty || 0), 0);
-    font(8, 'bold', acc); T('ENTREGAR ATÉ', M, 60); font(13, 'bold'); T(due, M, 66.5);
-    font(8, 'bold', acc); T('NA ENCOMENDA', 96, 60); font(11, 'bold'); T(`${tot} ${tot === 1 ? 'unidade' : 'unidades'}`, 96, 66.5);
-    return 74;
-  };
-  const foot = (o, txt) => { doc.setDrawColor(210); doc.setLineWidth(.3); doc.line(M, H - 13, W - M, H - 13); font(7.5, 'normal', grey); T(`${o.number} · ${clientName(o) || ''}`, M, H - 8); T(txt || `Impresso em ${fmtDate(today())}`, W - M, H - 8, {align:'right'}); };
+  const s = settings(), W = 80, M = 4, CW = W - 2 * M, K = [0, 0, 0];
+  const labels = [];
   orders.forEach(o => {
     const items = o.items || [];
-    if (mode === 'peca'){
-      items.forEach((it, i) => {
-        page(); let y = head(o, `Peça ${i + 1} de ${items.length}`);
-        font(8, 'bold', acc); T('PEÇA', M, y + 2);
-        const z = fit(it.desc || 'Peça', W - 2 * M, 22); const ls = doc.splitTextToSize(pdfT(it.desc || 'Peça'), W - 2 * M).slice(0, 2); ls.forEach((l, k) => doc.text(l, M, y + 11 + k * z * .42)); y += 11 + ls.length * z * .42;
-        const ms = isArt(it) ? compsText(it) : [...new Set(filsOf(it).map(f => clientMat(f.mat)).filter(Boolean))].join(', ');
-        font(10, 'normal', grey); T([it.ref ? 'Ref. ' + it.ref : '', ms].filter(Boolean).join('  ·  '), M, y); y += 6;
-        const bh = H - 13 - 34 - y;
-        if (it.thumb && bh > 30){ doc.setDrawColor(225); doc.roundedRect(M, y, W - 2 * M, bh, 2, 2, 'S'); img(it.thumb, M + 3, y + 3, W - 2 * M - 6, bh - 6); y += bh + 4; } else y += 6;
-        doc.setFillColor(...acc.map(v => Math.round(v * .1 + 255 * .9))); doc.roundedRect(M, H - 13 - 30, W - 2 * M, 25, 2, 2, 'F');
-        font(8, 'bold', acc); T('QUANTIDADE', M + 5, H - 13 - 23); font(26, 'bold'); T(`${it.qty} ${+it.qty === 1 ? 'unidade' : 'unidades'}`, M + 5, H - 13 - 10);
-        foot(o);
-      });
-      return;
+    if (mode === 'peca') items.forEach((it, i) => labels.push({o, it, sub:`Peça ${i + 1} de ${items.length}`}));
+    else for (let v = 1; v <= vols; v++) labels.push({o, vol:vols > 1 ? `Volume ${v} de ${vols}` : ''});
+  });
+  // desenha uma etiqueta; com dry=true só mede a altura
+  const draw = (doc, L, dry) => {
+    const {o} = L;
+    const font = (z, st = 'normal') => { doc.setFont('helvetica', st); doc.setFontSize(z); doc.setTextColor(...K); };
+    const T = (t, x, y, opt) => { if (!dry) doc.text(t, x, y, opt); };
+    const wrap = (t, w, z, st = 'normal') => { font(z, st); return doc.splitTextToSize(pdfT(t), w); };
+    const line = (y, dash) => { if (dry) return; doc.setDrawColor(...K); doc.setLineWidth(dash ? .2 : .4); if (dash) doc.setLineDashPattern([1, 1], 0); doc.line(M, y, W - M, y); if (dash) doc.setLineDashPattern([], 0); };
+    const fit = (t, w, z) => { font(z, 'bold'); while (z > 10 && doc.getTextWidth(pdfT(t)) > w){ z -= 1; doc.setFontSize(z); } return z; };
+    let y = M + 3;
+    font(8.5, 'bold'); T(pdfT(s.company || ''), M, y); font(7.5); T(pdfT(fmtDate(today())), W - M, y, {align:'right'}); y += 2.5; line(y); y += 4;
+    const qs = 22, tw = CW - qs - 2;
+    if (!dry) drawQR(doc, qrcode, orderUrl(o), W - M - qs, y - 1.5, qs);
+    font(7, 'bold'); T('ENCOMENDA', M, y + 1); const zn = fit(o.number, tw, 22); T(pdfT(o.number), M, y + 9); y += 15;
+    font(7, 'bold'); T('CLIENTE', M, y); y += 4.6;
+    const cl = wrap(clientName(o) || '—', tw, 13, 'bold').slice(0, 2); cl.forEach(l => { T(l, M, y); y += 5.2; });
+    y = Math.max(y, M + 3 + 6.5 + qs + 1);
+    const tot = (o.items || []).reduce((a, i) => a + (+i.qty || 0), 0);
+    font(7, 'bold'); T('ENTREGAR ATÉ', M, y + 1); T('UNIDADES', W - M, y + 1, {align:'right'}); y += 5.6;
+    font(12, 'bold'); T(pdfT(o.due ? fmtDate(o.due) : 'A combinar'), M, y); T(String(tot), W - M, y, {align:'right'}); y += 3;
+    if (L.vol || L.sub){
+      y += 2; if (!dry){ doc.setFillColor(...K); doc.rect(M, y, CW, 8, 'F'); }
+      font(12, 'bold'); if (!dry) doc.setTextColor(255, 255, 255); T(pdfT((L.vol || L.sub).toUpperCase()), W / 2, y + 5.6, {align:'center'}); y += 8;
     }
-    for (let v = 1; v <= vols; v++){
-      page(); let y = head(o, vols > 1 ? `Volume ${v} de ${vols}` : '');
-      if (vols > 1){ doc.setFillColor(...acc); doc.roundedRect(W - M - 40, y - 2, 40, 13, 2, 2, 'F'); font(7, 'bold', [255, 255, 255]); T('VOLUME', W - M - 20, y + 2.5, {align:'center'}); font(13, 'bold', [255, 255, 255]); T(`${v} de ${vols}`, W - M - 20, y + 9, {align:'center'}); }
-      font(8, 'bold', acc); T('PEÇAS', M, y + 2); y += 6;
-      const n = items.length, avail = H - 13 - (o.notes ? 26 : 8) - y, rh = Math.max(9, Math.min(24, avail / Math.max(1, n))), th = rh >= 15;
-      const shown = items.slice(0, Math.floor(avail / rh));
-      shown.forEach((it, i) => {
-        const yy = y + i * rh; doc.setDrawColor(225); doc.setLineWidth(.25); doc.line(M, yy + rh, W - M, yy + rh);
-        doc.setDrawColor(...grey); doc.setLineWidth(.35); doc.rect(M, yy + rh / 2 - 2.5, 5, 5);
-        let x = M + 8; if (th && it.thumb && img(it.thumb, x, yy + 1.5, rh - 3, rh - 3)) x += rh;
-        font(rh >= 15 ? 11.5 : 10, 'bold'); T(doc.splitTextToSize(pdfT(it.desc || 'Peça'), W - M - 32 - x)[0], x, yy + rh / 2 + (it.ref || isArt(it) ? -.5 : 1.5));
-        const sub = [it.ref ? 'Ref. ' + it.ref : '', isArt(it) ? compsText(it) : ''].filter(Boolean).join('  ·  ');
-        if (sub){ font(8, 'normal', grey); T(doc.splitTextToSize(pdfT(sub), W - M - 32 - x)[0], x, yy + rh / 2 + 4); }
-        font(rh >= 15 ? 16 : 12, 'bold'); T(`× ${it.qty}`, W - M - 2, yy + rh / 2 + 2, {align:'right'});
+    y += 3; line(y); y += 5;
+    if (L.it){
+      const it = L.it;
+      font(7, 'bold'); T(isArt(it) ? 'ARTIGO' : 'PEÇA', M, y); y += 6;
+      wrap(it.desc || 'Peça', CW, 16, 'bold').slice(0, 3).forEach(l => { T(l, M, y); y += 6.4; });
+      const ms = isArt(it) ? compsText(it) : [...new Set(filsOf(it).map(f => clientMat(f.mat)).filter(Boolean))].join(', ');
+      const sub = [it.ref ? 'Ref. ' + it.ref : '', ms].filter(Boolean).join(' · ');
+      if (sub){ wrap(sub, CW, 8.5).slice(0, 4).forEach(l => { T(l, M, y); y += 3.8; }); }
+      if (it.thumb){ y += 1.5; const box = 38; if (!dry){ try{ const pr = doc.getImageProperties(it.thumb), r = Math.min(box / pr.width, box / pr.height); doc.addImage(it.thumb, pr.fileType || 'PNG', M + (CW - pr.width * r) / 2, y, pr.width * r, pr.height * r); }catch(e){} } y += box + 2; }
+      y += 2; font(7, 'bold'); T('QUANTIDADE', M, y); y += 9;
+      font(24, 'bold'); T(`${it.qty} ${+it.qty === 1 ? 'unidade' : 'unidades'}`, M, y); y += 4;
+    } else {
+      font(7, 'bold'); T('PEÇAS', M, y); y += 5;
+      (o.items || []).forEach(it => {
+        const dl = wrap(it.desc || 'Peça', CW - 21, 10, 'bold').slice(0, 2);
+        const sub = [it.ref ? 'Ref. ' + it.ref : '', isArt(it) ? compsText(it) : ''].filter(Boolean).join(' · ');
+        const sl = sub ? wrap(sub, CW - 21, 7.5).slice(0, 3) : [];
+        const top = y;
+        if (!dry){ doc.setDrawColor(...K); doc.setLineWidth(.35); doc.rect(M, top - 3.2, 4, 4); }
+        font(10, 'bold'); dl.forEach((l, k) => T(l, M + 6, top + k * 4.3));
+        let yy = top + dl.length * 4.3 - .6; font(7.5); sl.forEach(l => { T(l, M + 6, yy); yy += 3.3; });
+        font(14, 'bold'); T(`× ${it.qty}`, W - M, top + .6, {align:'right'});
+        y = Math.max(yy, top + 4.3) + 2.2;
+        if (!dry){ doc.setDrawColor(...K); doc.setLineWidth(.15); doc.setLineDashPattern([.6, .8], 0); doc.line(M, y - 2.6, W - M, y - 2.6); doc.setLineDashPattern([], 0); }
+        y += 1.4;
       });
-      if (shown.length < n){ font(9, 'bold', [176, 42, 42]); T(`+ ${n - shown.length} peças (ver a encomenda)`, M, y + shown.length * rh + 6); }
-      const tot = items.reduce((a, i) => a + (+i.qty || 0), 0);
-      font(9.5, 'bold'); T(`Total: ${tot} ${tot === 1 ? 'unidade' : 'unidades'}`, W - M, y + shown.length * rh + 6, {align:'right'});
-      if (o.notes){ font(8, 'bold', acc); T('NOTAS', M, H - 13 - 16); font(8.5, 'normal'); doc.splitTextToSize(pdfT(o.notes), W - 2 * M).slice(0, 2).forEach((l, k) => doc.text(l, M, H - 13 - 11 + k * 4)); }
-      foot(o);
+      font(10, 'bold'); T(`Total: ${tot} ${tot === 1 ? 'unidade' : 'unidades'}`, W - M, y + 1, {align:'right'}); y += 4;
+      if (o.notes){ y += 2; font(7, 'bold'); T('NOTAS', M, y); y += 4; wrap(o.notes, CW, 8.5).slice(0, 8).forEach(l => { T(l, M, y); y += 3.8; }); }
     }
+    y += 3; line(y, true); y += 4;
+    font(7); T(pdfT(`${o.number}${clientName(o) ? ' · ' + clientName(o) : ''}`), W / 2, y, {align:'center'}); y += 4;
+    return y + 2;
+  };
+  const meas = new jsPDF({unit:'mm', format:[W, 300], compress:true});
+  let doc = null;
+  labels.forEach(L => {
+    const h = Math.max(W + 1, Math.ceil(draw(meas, L, true)));
+    if (!doc) doc = new jsPDF({unit:'mm', format:[W, h], orientation:'portrait', compress:true});
+    else doc.addPage([W, h], 'portrait');
+    draw(doc, L, false);
   });
   doc.setProperties({title:pdfT('Etiquetas de encomendas'), creator:pdfT(s.company)});
   return doc;
