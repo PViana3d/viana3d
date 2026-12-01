@@ -485,3 +485,14 @@ body.pub-mode{background:var(--bg);background-image:none}
 .pub-h .pub-co{margin-left:auto;text-align:right}
 .pub-h .pub-co b{font-size:.95rem}
 @media (max-width:560px){.pub-h{flex-wrap:wrap}.pub-h .pub-co{margin-left:0;text-align:left}}
+.eta{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:10px 12px;border-radius:10px;background:var(--accent-soft, #f6ead9);font-size:.86rem;line-height:1.4}
+.eta .btn{flex-shrink:0}
+@media (max-width:560px){.eta{flex-direction:column;align-items:stretch}}
+/* ficha do cliente */
+.ccard{display:flex;flex-direction:column;gap:12px}
+.ccard h3{margin:6px 0 0}
+.ckpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}
+.ckpis .kpi{border:1px solid var(--line);border-radius:10px;padding:8px 10px;display:flex;flex-direction:column;gap:2px}
+.ckpis .kpi span{font-size:.75rem;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+.ckpis .kpi b{font-size:1.1rem;font-variant-numeric:tabular-nums}
+.ckpis .kpi.bad b{color:var(--bad, #b3261e)}
