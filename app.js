@@ -21,8 +21,8 @@ const DEF = {company:'Serras3D', docStyle:'serras3d', remindDays:5, kwh:0.16, la
   matPrices:{PLA:20, PETG:22, ABS:22, ASA:28, TPU:30, Resina:35},
   cNif:'', cAddress:'', cPhone:'', cEmail:'', cWeb:'', cIban:'', logo:'', pdfColor:'#B26A12',
   cond:'Preços em euros, com IVA incluído.'};
-const COLS = ['spools','printers','maint','jobs','quotes','clients','parts','orders','plan','purchases','stock','fstock','sales','fairs','cash'];
-const S = {spools:[], printers:[], maint:[], jobs:[], quotes:[], clients:[], parts:[], orders:[], plan:[], purchases:[], stock:[], fstock:[], sales:[], fairs:[], cash:[], settings:cp(DEF)};
+const COLS = ['spools','printers','maint','jobs','quotes','clients','parts','orders','plan','purchases','stock','fstock','sales','fairs','cash','leads','consign','claims','todos'];
+const S = {spools:[], printers:[], maint:[], jobs:[], quotes:[], clients:[], parts:[], orders:[], plan:[], purchases:[], stock:[], fstock:[], sales:[], fairs:[], cash:[], leads:[], consign:[], claims:[], todos:[], settings:cp(DEF)};
 const QSTATUS = {rascunho:['Rascunho',''], enviado:['Enviado','info'], aceite:['Aceite','ok'], recusado:['Recusado','bad']};
 const DEFAULT_TASKS = [['Limpeza da base e bico', 50, 'h'], ['Lubrificação dos eixos', 200, 'h'], ['Verificar tensão das correias', 300, 'h'], ['Troca de bico', 500, 'hd', 180], ['Limpeza geral e aperto de parafusos', 30, 'd']];
 
@@ -52,7 +52,7 @@ function dbErr(error){
   throw error || new Error('save');
 }
 /* fila de envio: vendas, movimentos de stock e caixas podem ser gravados sem rede (feiras) e enviados depois */
-const OFFLINE_OK = ['sales', 'fstock', 'cash'];
+const OFFLINE_OK = ['sales', 'fstock', 'cash', 'leads', 'todos', 'orders', 'clients', 'stock'];
 const outKey = () => `g3d-outbox-${WS}`;
 const outbox = () => { try{ return JSON.parse(localStorage.getItem(outKey()) || '[]'); }catch(e){ return []; } };
 const saveOutbox = a => { try{ localStorage.setItem(outKey(), JSON.stringify(a)); }catch(e){} };
@@ -651,10 +651,14 @@ function alerts(){
     if (age === null || age > 7) out.push({cls:age === null || age > 14 ? 'warn' : 'info', title:'Cópia de segurança dos dados', sub:age === null ? 'Ainda não descarregou nenhuma cópia' : `A última cópia foi há ${age} dias`, href:'#definicoes'});
   }
   S.purchases.filter(p => p.status !== 'recebida' && p.date && p.date <= addDaysStr(today(), -7)).forEach(p => out.push({cls:'info', title:`Compra ${p.number} por receber`, sub:`${p.supplier || 'Sem fornecedor'} · encomendada a ${fmtDate(p.date)}`, href:'#compras'}));
+  S.parts.filter(isArt).filter(forSale).forEach(p => { const ls = licenseState(p); if (ls.bad.length) out.push({cls:'bad', title:`Licença não comercial: ${p.name}`, sub:`${ls.bad.map(x => x.name).join(', ')} — não pode ser vendido sem autorização do autor`, href:'#pecas', act:'edit-part', id:p.id, btn:'Ver'}); });
+  dryDue().forEach(({sp, plans}) => out.push({cls:'warn', title:`Secar a bobine ${sp.serial || ''} (${sp.material})`, sub:`${dryText(sp)} · ${plans.length} impressão(ões) planeada(s) nas próximas 48 h`, href:'#bobines', act:'spool-dried', id:sp.id, btn:'Sequei'}));
+  S.claims.filter(c => c.status !== 'resolvida').forEach(c => out.push({cls:'warn', title:`Reclamação ${c.number} por resolver`, sub:`${CKIND[c.kind] || ''} · ${CACT[c.action] || ''}`, href:'#encomendas', act:'edit-claim', id:c.id, btn:'Abrir'}));
+  S.leads.filter(l => l.kind === 'empresa' && l.nextDate && l.nextDate <= today() && !['ganho', 'perdido'].includes(l.stage)).forEach(l => out.push({cls:'info', title:`Contactar ${l.company || l.name}`, sub:l.nextAction || 'Brindes para empresa', href:'#clientes', act:'edit-lead', id:l.id, btn:'Abrir'}));
   lowMargins().forEach(x => out.push({cls:'warn', title:`Margem baixa: ${x.p.name} (${num(x.m, 0)}%)`, sub:`Custo ${eur(x.cost)}${x.rose > .01 ? ` (subiu ${eur(x.rose)})` : ''} · preço ${eur(x.p.fixedPrice)} · sugerido ${eur(x.sugg)} para ficar acima de ${num(x.min)}%`, href:'#pecas', act:'fix-price', id:x.p.id, btn:`Usar ${eur(x.sugg)}`}));
   stockRows().filter(r => r.low).forEach(r => out.push({cls:'warn', title:`Stock baixo: ${r.name}`, sub:`${r.qty} em stock${r.prod ? ` + ${r.prod} em produção` : ''} · mínimo ${r.min}`, href:'#stock', act:'restock', id:r.p.id, btn:`Repor ${r.need}`, extra:`data-v="${r.vid}" data-n="${r.need}"`}));
   stockOrders().filter(o => orderState(o).status === 'pronta').forEach(o => out.push({cls:'info', title:`${o.number} pronta: dar entrada no stock`, sub:(o.items || []).map(i => `${i.qty} × ${i.desc}`).join(', '), href:'#stock', act:'stock-in', id:o.id, btn:'Dar entrada'}));
-  S.orders.filter(o => !o.stock && !o.closed && orderState(o).status === 'pronta' && !(o.notices || []).some(n => n.kind === 'pronta' || n.kind === 'enviada')).forEach(o => out.push({cls:'info', title:`Encomenda ${o.number} pronta · ${clientName(o) || 'sem cliente'}`, sub:'Ainda não avisou o cliente.', href:'#encomendas', act:'notify-order', id:o.id, btn:'Avisar'}));
+  S.orders.filter(o => !isInternal(o) && !o.closed && orderState(o).status === 'pronta' && !(o.notices || []).some(n => n.kind === 'pronta' || n.kind === 'enviada')).forEach(o => out.push({cls:'info', title:`Encomenda ${o.number} pronta · ${clientName(o) || 'sem cliente'}`, sub:'Ainda não avisou o cliente.', href:'#encomendas', act:'notify-order', id:o.id, btn:'Avisar'}));
   const lateLim = Date.now() - 30 * 60e3;
   S.plan.filter(p => p.status === 'planeada' && p.start && new Date(p.start) < lateLim).forEach(p => out.push({cls:'warn', title:`Impressão atrasada: ${p.desc}`, sub:`Devia ter começado ${fmtDT(p.start)} · ${(S.printers.find(x => x.id === p.printerId) || {}).name || ''}`, href:'#producao'}));
   const rank = {bad:0, warn:1, info:2};
@@ -664,6 +668,7 @@ function alerts(){
 /* ---------- navegação ---------- */
 const ICONS = {
   painel:'<path d="M3 3h7v9H3zM14 3h7v5h-7zM14 12h7v9h-7zM3 16h7v5H3z"/>',
+  hoje:'<path d="M9 11l3 3 8-8"/><path d="M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9"/>',
   orcamentos:'<path d="M6 2h9l5 5v15H6z"/><path d="M14 2v6h6M9 13h8M9 17h5"/>',
   bobines:'<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/>',
   manutencao:'<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-.6-.6-2.4z"/>',
@@ -678,8 +683,8 @@ const ICONS = {
   stock:'<path d="M3 21V9l9-6 9 6v12"/><path d="M7 21v-6h10v6M7 18h10"/>',
   definicoes:'<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/>'
 };
-const VIEWS = [['painel','Painel'],['orcamentos','Orçamentos'],['encomendas','Encomendas'],['venda','Venda rápida'],['feiras','Feiras'],['producao','Produção'],['pecas','Peças'],['stock','Artigos prontos'],['clientes','Clientes'],['bobines','Bobines'],['compras','Compras'],['manutencao','Impressoras'],['relatorios','Relatórios'],['definicoes','Definições']];
-const current = () => { const h = location.hash.slice(1); return VIEWS.some(v => v[0] === h) ? h : 'painel'; };
+const VIEWS = [['painel','Painel'],['hoje','Hoje'],['orcamentos','Orçamentos'],['encomendas','Encomendas'],['venda','Venda rápida'],['feiras','Feiras'],['producao','Produção'],['pecas','Peças'],['stock','Artigos prontos'],['clientes','Clientes'],['bobines','Bobines'],['compras','Compras'],['manutencao','Impressoras'],['relatorios','Relatórios'],['definicoes','Definições']];
+const current = () => { const h = location.hash.slice(1); return VIEWS.some(v => v[0] === h) || h === 'oficina' ? h : 'painel'; };
 
 function renderNav(){
   const v = current(), a = loaded ? alerts() : [];
@@ -697,10 +702,11 @@ function render(){
   const dl = /^#bobine=(.+)$/.exec(location.hash);
   if (dl){ history.replaceState(null, '', '#bobines'); renderNav(); const sp = S.spools.find(x => x.id === decodeURIComponent(dl[1])); setTimeout(() => sp ? spoolDlg(sp) : toast('Esta bobine já não existe.'), 0); }
   const v = current();
-  const html = ({painel:vPainel, orcamentos:vQuotes, encomendas:vOrders, venda:vSale, feiras:vFairs, stock:vStock, producao:vProduction, pecas:vParts, clientes:vClients, bobines:vSpools, compras:vPurchases, manutencao:vPrinters, relatorios:vReports, definicoes:vSettings})[v]();
+  if (v !== 'oficina' && document.body.classList.contains('kiosk')){ document.body.classList.remove('kiosk'); kioskWake(false); clearInterval(kioskT); }
+  const html = ({hoje:vToday, oficina:vKiosk, painel:vPainel, orcamentos:vQuotes, encomendas:vOrders, venda:vSale, feiras:vFairs, stock:vStock, producao:vProduction, pecas:vParts, clientes:vClients, bobines:vSpools, compras:vPurchases, manutencao:vPrinters, relatorios:vReports, definicoes:vSettings})[v]();
   const banner = online ? '' : v === 'venda' ? '<div class="banner">Sem ligação à internet. Pode continuar a vender: as vendas e o fecho de caixa ficam guardados neste aparelho e são enviados quando voltar a haver rede.</div>' : '<div class="banner">Sem ligação à internet. Está a ver os dados guardados neste aparelho; as alterações só são possíveis com ligação (exceto a venda rápida).</div>';
   $('#view').innerHTML = banner + html;
-  if (v === 'definicoes') renderTeam();
+  if (v === 'definicoes'){ renderTeam(); renderPushBox(); }
 }
 
 /* ---------- vistas ---------- */
@@ -729,6 +735,7 @@ function vPainel(){
       <section class="panel"><div class="panel-h"><h2>Requer atenção</h2><span class="muted">${a.length} ${a.length === 1 ? 'item' : 'itens'}</span></div>
         ${a.length ? `<ul class="alerts">${a.map(x => `<li><span class="pill ${x.cls}">${x.cls === 'bad' ? 'Urgente' : x.cls === 'warn' ? 'Em breve' : 'Pendente'}</span><div class="txt">${esc(x.title)}<small>${esc(x.sub)}</small></div>${x.act ? `<button class="btn ghost sm" data-act="${x.act}" data-id="${x.id}" ${x.extra || ''}>${x.btn || 'Ver'}</button>` : `<a class="btn ghost sm" href="${x.href}">Ver</a>`}</li>`).join('')}</ul>` : '<div class="empty">Tudo em dia: sem bobines em falta nem manutenções por fazer.</div>'}
       </section>
+      <section class="panel"><div class="panel-h"><h2>Próximas campanhas</h2><a class="btn ghost sm" href="#hoje">Hoje</a></div>${campaignsHtml(3)}</section>
       <section class="panel"><div class="panel-h"><h2>Últimas impressões</h2><a class="btn ghost sm" href="#relatorios">Relatórios</a></div>
         ${recent.length ? `<ul class="alerts">${recent.map(j => `<li><span class="pill ${j.result === 'sucesso' ? 'ok' : 'bad'}">${j.result === 'sucesso' ? 'OK' : 'Falha'}</span><div class="txt">${esc(j.name)}<small>${fmtDate(j.date)} · ${hm(j.hours)} · ${num(j.grams)} g</small></div></li>`).join('')}</ul>` : '<div class="empty">Ainda não registou impressões.</div>'}
       </section>
@@ -754,10 +761,10 @@ function spoolCard(s){
   return `<article class="spool ${c === 'bad' ? 'out' : ''}">
     <div class="spool-top">
       <div class="ring"><svg viewBox="0 0 72 72"><circle cx="36" cy="36" r="30" fill="none" stroke="var(--sunk)" stroke-width="9"/><circle cx="36" cy="36" r="30" fill="none" stroke="${esc(s.hex || '#888')}" stroke-width="9" stroke-dasharray="${C * pct} ${C}"/><circle cx="36" cy="36" r="25.5" fill="none" stroke="var(--line)" stroke-width="1"/><circle cx="36" cy="36" r="34.5" fill="none" stroke="var(--line)" stroke-width="1"/></svg><span>${num(pct * 100)}%</span></div>
-      <div class="spool-id"><span class="serial">${esc(s.serial || '')}</span><b>${esc(spoolLabel(s))}</b><small>${esc(s.brand || 'Sem marca')}${s.diameter ? ' · ' + esc(s.diameter) + ' mm' : ''}</small><span class="pill ${c}">${t}</span></div>
+      <div class="spool-id"><span class="serial">${esc(s.serial || '')}</span><b>${esc(spoolLabel(s))}</b><small>${esc(s.brand || 'Sem marca')}${s.diameter ? ' · ' + esc(s.diameter) + ' mm' : ''}</small><span class="pill ${c}">${t}</span>${needsDry(s) ? ` <span class="pill warn" title="${esc(dryText(s))}">secar</span>` : ''}</div>
     </div>
     <dl class="meta"><dt>Restante</dt><dd>${num(spoolRemain(s))} / ${num(s.weight)} g</dd>${rsv ? `<dt>Reservado</dt><dd class="${rsv > spoolRemain(s) + .5 ? 'neg-txt' : ''}">${num(rsv)} g na fila${rsv > spoolRemain(s) + .5 ? ' · não chega' : ''}</dd>` : ''}<dt>Preço</dt><dd>${eur(s.price)} · ${eur(spoolEurKg(s))}/kg</dd><dt>Comprada</dt><dd>${fmtDate(s.bought)}</dd>${s.purchaseNumber ? `<dt>Compra</dt><dd>${esc(s.purchaseNumber)}${s.supplier ? ' · ' + esc(s.supplier) : ''}</dd>` : ''}${s.location ? `<dt>Local</dt><dd>${esc(s.location)}</dd>` : ''}</dl>
-    <div class="card-foot"><button class="btn ghost sm" data-act="weigh" data-id="${s.id}">Pesar</button><button class="btn ghost sm" data-act="labels" data-id="${s.id}">Etiqueta</button><button class="btn ghost sm" data-act="edit-spool" data-id="${s.id}">Editar</button><button class="btn ghost sm danger" data-act="del" data-col="spools" data-id="${s.id}">Eliminar</button></div>
+    <div class="card-foot"><button class="btn ghost sm" data-act="weigh" data-id="${s.id}">Pesar</button>${dryMats().some(x => String(s.material || '').toUpperCase().startsWith(x)) ? `<button class="btn ghost sm" data-act="spool-dried" data-id="${s.id}" title="${esc(dryText(s))}">Sequei</button>` : ''}<button class="btn ghost sm" data-act="labels" data-id="${s.id}">Etiqueta</button><button class="btn ghost sm" data-act="edit-spool" data-id="${s.id}">Editar</button><button class="btn ghost sm danger" data-act="del" data-col="spools" data-id="${s.id}">Eliminar</button></div>
   </article>`;
 }
 
@@ -817,9 +824,12 @@ function vReports(){
       ${jobs.map(j => `<tr><td>${fmtDate(j.date)}</td><td>${esc(j.name)}${j.notes ? `<br><small class="muted">${esc(j.notes)}</small>` : ''}</td><td>${esc(clientName(j) || '—')}</td><td>${esc(pn(j.printerId))}</td><td>${usesOf(j).map(u => `<span class="usel">${swatch(spoolHex(u.spoolId))}${esc(sn(u.spoolId) || 'Sem bobine')}${usesOf(j).length > 1 ? ` <small class="muted num">${num(u.grams)} g</small>` : ''}</span>`).join('') || '—'}</td><td class="r num">${num(sumG(usesOf(j)))}</td><td class="r num">${hm(j.hours)}</td><td><span class="pill ${j.result === 'sucesso' ? 'ok' : 'bad'}">${j.result === 'sucesso' ? 'Sucesso' : 'Falha'}</span>${j.result === 'falha' && j.reason ? `<br><small class="muted">${esc(j.reason)}</small>` : ''}</td><td class="r" style="white-space:nowrap"><button class="btn ghost sm" data-act="edit-job" data-id="${j.id}">Editar</button><button class="btn ghost sm danger" data-act="del" data-col="jobs" data-id="${j.id}">Eliminar</button></td></tr>`).join('')}
     </tbody></table></div>` : '<div class="empty">Sem impressões registadas neste período.<button class="btn" data-act="new-job">Registar impressão</button></div>'}
     ${profitTable(st.month)}
+    ${failPanel(jobs)}
     ${monthResultPanel(st.month)}
     ${profitByPanels()}
-    ${salesPanel()}`;
+    ${salesPanel()}
+    ${sourcesPanel()}
+    ${claimsReport()}`;
 }
 
 function libRow(m = {}){
@@ -850,6 +860,22 @@ function vSettings(){
     <h2>Custos fixos</h2>
     <p class="muted" style="margin:0">Despesas que existem mesmo sem vendas (renda, eletricidade base, internet, programas, seguros, contabilidade, quotas). Entram no "Resultado do mês" dos Relatórios.</p>
     ${fixedCostsEditor(s.fixedCosts)}
+    <h2>Venda rápida: extras</h2>
+    <p class="muted" style="margin:0">Botões rápidos na caixa (embrulho de oferta, cartão, saco…). Se gastarem um material do stock, ele é descontado.</p>
+    ${posExtrasEditor(s.posExtras)}
+    <h2>Portes de envio</h2>
+    <p class="muted" style="margin:0">Escalões por peso para sugerir os portes no orçamento (peso das peças + embalagem). <b>Os valores iniciais são exemplos</b>: atualize com a tabela da sua transportadora.</p>
+    ${shipRatesEditor(s.shipRates)}
+    <div class="row"><div class="field"><label for="s-packg">Peso da embalagem (g)</label><input id="s-packg" type="number" min="0" step="10" value="${s.packG ?? 150}"></div></div>
+    <h2>Secagem do filamento</h2>
+    <div class="row"><div class="field" style="flex:2"><label for="s-drymats">Materiais que precisam de secar</label><input id="s-drymats" value="${esc((s.dryMats || DRY_DEF).join(', '))}"></div><div class="field"><label for="s-drydays">Secar de novo depois de (dias)</label><input id="s-drydays" type="number" min="1" step="1" value="${s.dryDays ?? 10}"></div></div>
+    <h2>Calendário de campanhas</h2>
+    <div class="row"><div class="field"><label for="s-camplead">Avisar com antecedência (dias)</label><input id="s-camplead" type="number" min="1" step="1" value="${s.campLead ?? 30}"></div></div>
+    <div class="field"><label>Datas a acompanhar</label><div class="lb-list">${campaignsOf(+today().slice(0, 4)).filter(c => !c.custom).concat(campaignsOf(+today().slice(0, 4)).length ? [] : []).map(c => c).concat([]).map(c => `<label class="check"><input type="checkbox" data-camp="${c.id}" ${(s.campOff || []).includes(c.id) ? '' : 'checked'}> ${esc(c.name)}</label>`).join('')}${(s.campOff || []).map(id => `<label class="check"><input type="checkbox" data-camp="${id}"> ${esc(({namorados:'Dia dos Namorados', carnaval:'Carnaval', pai:'Dia do Pai', pascoa:'Páscoa', mae:'Dia da Mãe', crianca:'Dia da Criança', santos:'Santos Populares', avos:'Dia dos Avós', aulas:'Regresso às aulas', halloween:'Halloween', blackfriday:'Black Friday', natal:'Natal'})[id] || id)}</label>`).join('')}</div></div>
+    <div class="field"><label for="s-camps">Outras datas (uma por linha: dia/mês nome)</label><textarea id="s-camps" placeholder="ex.: 08/03 Dia da Mulher">${esc((s.campaigns || []).map(c => `${c.md.slice(3)}/${c.md.slice(0, 2)} ${c.name}`).join('\n'))}</textarea></div>
+    <h2>Notificações neste aparelho</h2>
+    <p class="muted" style="margin:0">Avisos no telemóvel ou no computador, mesmo com a app fechada. Cada aparelho ativa as suas. No iPhone/iPad a app tem de estar instalada no ecrã principal.</p>
+    <div id="push-box"><p class="muted">A verificar…</p></div>
     <h2>Multicor e embalagem</h2>
     <div class="row"><div class="field"><label for="s-purge">Purga por troca de cor (g)</label><input id="s-purge" type="number" step="0.1" min="0" value="${s.purgeG}"><span class="hint">Valor por defeito nas peças novas com várias cores.</span></div></div>
     <div class="field"><label>Embalagem por defeito em cada encomenda</label>${stockEditor('sp', s.packs || [])}<span class="hint">Copiada para cada encomenda nova; é descontada do stock na entrega.</span></div>
@@ -911,14 +937,20 @@ function vParts(){
     : `<div class="empty">${S.parts.length ? 'Nenhuma peça corresponde à pesquisa.' : 'Ainda não tem peças no catálogo. Crie uma à mão ou importe ficheiros G-code.'}<div class="actions"><button class="btn" data-act="import-parts">Importar G-code</button><button class="btn" data-act="new-part">Nova peça</button></div></div>`}`;
 }
 function vClients(){
+  const tab = st.cliTab || 'clientes';
+  const tabs = `<div class="chips tabs">${[['clientes', 'Clientes'], ['pessoa', `Interessados (${S.leads.filter(l => (l.kind || 'pessoa') === 'pessoa').length})`], ['empresa', `Empresas a contactar (${S.leads.filter(l => l.kind === 'empresa').length})`]].map(([k, l]) => `<button class="chip" data-act="filter" data-k="cliTab" data-v="${k}" aria-pressed="${tab === k}">${l}</button>`).join('')}</div>`;
+  if (tab !== 'clientes') return `<div class="head"><div><div class="eyebrow">Base de dados</div><h1>${tab === 'empresa' ? 'Empresas a contactar' : 'Interessados'}</h1><p>${tab === 'empresa' ? 'Brindes personalizados para empresas: contactos e seguimento.' : 'Contactos recolhidos nas feiras, com consentimento para receber novidades.'}</p></div></div>${tabs}${vLeads(tab)}`;
+  return vClientsList(tabs);
+}
+function vClientsList(tabs){
   const q = st.clientQ.trim().toLowerCase();
   const list = S.clients.filter(c => !q || `${c.name} ${c.nif} ${c.email} ${c.phone}`.toLowerCase().includes(q)).sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt'));
   const info = c => clientStats(c);
   return `<div class="head"><div><div class="eyebrow">Base de dados</div><h1>Clientes</h1><p>${S.clients.length} clientes</p></div>
     <div class="actions"><button class="btn primary" data-act="new-client">Novo cliente</button></div></div>
-    <div class="filters"><div class="field" style="flex:1;min-width:200px"><label for="f-client-q">Procurar</label><input id="f-client-q" type="search" value="${esc(st.clientQ)}" placeholder="Nome, NIF, email ou telefone"></div></div>
+    ${tabs}<div class="filters"><div class="field" style="flex:1;min-width:200px"><label for="f-client-q">Procurar</label><input id="f-client-q" type="search" value="${esc(st.clientQ)}" placeholder="Nome, NIF, email ou telefone"></div></div>
     ${list.length ? `<div class="tbl-wrap"><table><thead><tr><th>Cliente</th><th>NIF</th><th>Contacto</th><th class="r">Encomendas</th><th class="r">Faturado</th><th class="r">Em dívida</th><th class="r">Lucro</th><th></th></tr></thead><tbody>
-      ${list.map(c => { const i = info(c); return `<tr class="click" data-act="edit-client" data-id="${c.id}" tabindex="0"><td><b>${esc(c.name)}</b></td><td class="mono">${esc(c.nif || '—')}</td><td>${esc(c.email || '')}${c.email && c.phone ? '<br>' : ''}${esc(c.phone || '')}${!c.email && !c.phone ? '—' : ''}</td><td class="r num">${i.os.length}</td><td class="r num">${eur(i.billed)}</td><td class="r num ${i.debt > .004 ? 'neg-txt' : ''}">${i.debt > .004 ? eur(i.debt) : '—'}</td><td class="r num ${i.profit < 0 ? 'neg-txt' : ''}">${eur(i.profit)}</td>
+      ${list.map(c => { const i = info(c); return `<tr class="click" data-act="edit-client" data-id="${c.id}" tabindex="0"><td><b>${esc(c.name)}</b>${c.reseller ? ' <span class="pill info">revendedor</span>' : ''}${c.source ? `<br><small class="muted">${esc(c.source)}</small>` : ''}</td><td class="mono">${esc(c.nif || '—')}</td><td>${esc(c.email || '')}${c.email && c.phone ? '<br>' : ''}${esc(c.phone || '')}${!c.email && !c.phone ? '—' : ''}</td><td class="r num">${i.os.length}</td><td class="r num">${eur(i.billed)}</td><td class="r num ${i.debt > .004 ? 'neg-txt' : ''}">${i.debt > .004 ? eur(i.debt) : '—'}</td><td class="r num ${i.profit < 0 ? 'neg-txt' : ''}">${eur(i.profit)}</td>
         <td class="r" style="white-space:nowrap"><button class="btn ghost sm" data-act="quote-client" data-id="${c.id}">Novo orçamento</button><button class="btn ghost sm danger" data-act="del" data-col="clients" data-id="${c.id}">Eliminar</button></td></tr>`; }).join('')}
     </tbody></table></div>`
     : `<div class="empty">${S.clients.length ? 'Nenhum cliente corresponde à pesquisa.' : 'Ainda não registou clientes.'}<button class="btn" data-act="new-client">Adicionar cliente</button></div>`}`;
@@ -927,7 +959,7 @@ function vClients(){
 // lucro de uma encomenda: real (impressões registadas) quando já há impressões; antes disso, o previsto no orçamento
 function orderProfit(o){ const r = orderResult(o); const real = r.nJobs > 0; return {revenue:r.revenue, cost:real ? r.cost : r.revenue - (r.planned ?? r.profit), profit:real ? r.profit : (r.planned ?? r.profit), real}; }
 function clientStats(c){
-  const qs = S.quotes.filter(x => x.clientId === c.id), os = S.orders.filter(o => o.clientId === c.id && o.closed !== 'cancelada');
+  const qs = S.quotes.filter(x => x.clientId === c.id), os = S.orders.filter(o => o.clientId === c.id && !o.repair && o.closed !== 'cancelada');
   const acc = qs.filter(x => x.status === 'aceite'), sent = qs.filter(x => x.status !== 'rascunho');
   const money = os.map(orderMoney), pr = os.map(orderProfit);
   const sum = (a, f) => a.reduce((t, x) => t + f(x), 0);
@@ -940,13 +972,14 @@ function clientCard(c){
   const qrow = q => { const [l, cls] = QSTATUS[q.status] || ['—', '']; return `<tr class="click" data-act="edit-quote" data-id="${q.id}"><td class="mono">${esc(q.number)}</td><td>${fmtDate(q.date)}</td><td><span class="pill ${cls}">${l}</span></td><td class="r num">${eur(calcQuote(q).total)}</td></tr>`; };
   const orow = o => { const st = orderState(o), [l, cls] = OSTATUS[st.status] || ['—', ''], m = orderMoney(o), pf = orderProfit(o); return `<tr class="click" data-act="edit-order" data-id="${o.id}"><td class="mono">${esc(o.number)}</td><td>${fmtDate(o.date)}</td><td><span class="pill ${cls}">${l}</span></td><td class="r num">${eur(m.total)}</td><td class="r num ${m.due > .004 ? 'neg-txt' : ''}">${m.due > .004 ? eur(m.due) : '—'}</td><td class="r num ${pf.profit < 0 ? 'neg-txt' : ''}">${eur(pf.profit)}${pf.real ? '' : '<small class="muted"> prev.</small>'}</td></tr>`; };
   const byDate = (a, b) => (b.date || '').localeCompare(a.date || '');
-  const contact = [c.nif ? 'NIF ' + c.nif : '', c.phone, c.email].filter(Boolean);
+  const contact = [c.nif ? 'NIF ' + c.nif : '', c.phone, c.email, c.source ? 'origem: ' + c.source : '', c.reseller ? `revendedor (−${num(+c.resaleDisc || 0)}%)` : ''].filter(Boolean);
   openDlg(c.name, `<div class="ccard">
     <p class="muted" style="margin:0">${esc(contact.join(' · ') || 'Sem contactos')}${c.address ? `<br>${esc(c.address).replace(/\n/g, ', ')}` : ''}${k.first ? `<br>Cliente desde ${fmtDate(k.first)} · último movimento a ${fmtDate(k.last)}` : ''}</p>
     ${c.notes ? `<p class="hint" style="margin:0">${esc(c.notes)}</p>` : ''}
     <div class="ckpis">${L('Faturado', eur(k.billed))}${L('Pago', eur(k.paid))}${L('Em dívida', eur(k.debt), k.debt > .004 ? 'bad' : '')}${L('Lucro', eur(k.profit), k.profit < 0 ? 'bad' : '')}${L('Margem', k.revenue ? num(k.profit / k.revenue * 100, 1) + '%' : '—')}${L('Orçamentos aceites', `${k.nAcc}/${k.nQ}${k.rate != null ? ` · ${num(k.rate)}%` : ''}`)}</div>
     <h3>Encomendas</h3>${k.os.length ? `<div class="tbl-wrap"><table><thead><tr><th>Nº</th><th>Data</th><th>Estado</th><th class="r">Total</th><th class="r">Em dívida</th><th class="r">Lucro</th></tr></thead><tbody>${k.os.sort(byDate).map(orow).join('')}</tbody></table></div>` : '<p class="muted" style="margin:0">Sem encomendas.</p>'}
     <h3>Orçamentos</h3>${k.qs.length ? `<div class="tbl-wrap"><table><thead><tr><th>Nº</th><th>Data</th><th>Estado</th><th class="r">Total</th></tr></thead><tbody>${k.qs.sort(byDate).map(qrow).join('')}</tbody></table></div>` : '<p class="muted" style="margin:0">Sem orçamentos.</p>'}
+    ${consignHtml(c)}
     ${k.parts.length ? `<h3>Artigos e peças deste cliente</h3><p style="margin:0">${k.parts.map(p => `<button type="button" class="chip" data-act="edit-part" data-id="${p.id}">${esc(p.name)}</button>`).join(' ')}</p>` : ''}
     <p class="muted" style="margin:0;font-size:.8rem">O lucro usa o custo real das impressões registadas; nas encomendas ainda sem impressões usa o previsto no orçamento (prev.).</p></div>`,
   {wide:true, submit:'', extra:`<div class="actions"><button type="button" class="btn" data-act="edit-client-form" data-id="${c.id}">Editar dados</button><button type="button" class="btn primary" data-act="quote-client" data-id="${c.id}">Novo orçamento</button></div>`});
@@ -1076,6 +1109,8 @@ function orderFromQuote(q, id = uid()){
       ? {id:it.id, partId:it.partId || '', kind:'artigo', desc:vdesc(it), ...(it.variant ? {variant:cp(it.variant)} : {}), ref:it.ref || '', qty:+it.qty || 1, thumb:it.thumb || '', mats:cp(it.mats || []), steps:trackSteps(it), stepsDone:{},
          comps:(it.comps || []).map(c => withFils({id:c.id, partId:c.partId || '', desc:c.desc, ref:c.ref || '', qty:+c.qty || 1, hours:+c.hours || 0, mats:cp(c.mats || []), thumb:(S.parts.find(x => x.id === c.partId) || {}).thumb || ''}, filsOf(c)))}
       : withFils({id:it.id, partId:it.partId || '', desc:it.desc, ref:it.ref || '', hours:+it.hours || 0, qty:+it.qty || 1, mats:cp(it.mats || []), steps:trackSteps(it), stepsDone:{}, thumb:it.thumb || ''}, filsOf(it))), packs:cp(settings().packs || [])};
+  // valor e custo de cada linha (sem IVA), para os relatórios das encomendas que não vêm de um orçamento
+  o.items.forEach((it, i) => { const l = c.lines[i]; if (l){ it.lineNet = r2(c.incl ? l.netEx : l.net); it.lineCost = r2(l.cost); } });
   if (JSON.stringify(o).length > 200000) o.items.forEach(it => { it.thumb = ''; (it.comps || []).forEach(c => { c.thumb = ''; }); });
   return o;
 }
@@ -1110,7 +1145,7 @@ async function autoOrders(){
 }
 
 /* ---------- pagamentos, faturas e lucro real ---------- */
-const PMETHODS = ['Transferência', 'MB Way', 'Multibanco', 'Numerário', 'Outro'];
+const PMETHODS = ['Transferência', 'MB Way', 'Multibanco', 'Numerário', 'Cartão', 'Outro'];
 function orderMoney(o){
   const total = r2(+o.total || 0), ps = paySplit(o, total);
   const paid = r2((o.payments || []).reduce((a, p) => a + (+p.amount || 0), 0));
@@ -1148,13 +1183,17 @@ function orderResult(o){
 const PROF_PER = {mes:'Este mês', '3m':'Últimos 3 meses', ano:'Este ano', tudo:'Tudo'};
 function profitBreakdown(per){
   const t = today(), from = per === 'mes' ? t.slice(0, 7) + '-01' : per === '3m' ? addDaysStr(t, -91) : per === 'ano' ? t.slice(0, 4) + '-01-01' : '';
-  const orders = S.orders.filter(o => !o.stock && o.closed !== 'cancelada' && (!from || (o.date || '') >= from));
+  const orders = S.orders.filter(o => !isInternal(o) && o.closed !== 'cancelada' && (!from || (o.date || '') >= from));
   const arts = {}, cls = {};
   orders.forEach(o => {
     const pf = orderProfit(o), q = S.quotes.find(x => x.id === o.quoteId), c = q ? calcQuote(q) : null;
     const ck = o.clientId || '__' + (clientName(o) || 'Sem cliente'), cr = cls[ck] = cls[ck] || {name:clientName(o) || 'Sem cliente', id:o.clientId, n:0, rev:0, cost:0, profit:0, debt:0};
     cr.n++; cr.rev += pf.revenue; cr.cost += pf.cost; cr.profit += pf.profit; cr.debt += orderMoney(o).due;
     const add = (k, name, units, rev, cost) => { const a = arts[k] = arts[k] || {name, units:0, rev:0, cost:0, n:0}; a.units += units; a.rev += rev; a.cost += cost; a.n++; };
+    if ((!c || !c.lines.length) && (o.items || []).some(it => it.lineNet != null)){
+      const tr = o.items.reduce((a, it) => a + (+it.lineNet || 0), 0) || 1, tc = o.items.reduce((a, it) => a + (+it.lineCost || 0), 0) || 1;
+      o.items.forEach(it => add(it.partId || 'l_' + it.desc, (S.parts.find(p => p.id === it.partId) || {}).name || it.desc, +it.qty || 0, pf.revenue * (+it.lineNet || 0) / tr, pf.cost * (+it.lineCost || 0) / tc));
+      return; }
     if (!c || !c.lines.length){ add('__sem', 'Encomendas sem orçamento', 0, pf.revenue, pf.cost); return; }
     const lrev = c.lines.map(l => c.incl ? l.netEx : l.net * (c.net && c.gross - c.discount ? c.net / (c.gross - c.discount) : 1)), sumRev = lrev.reduce((a, v) => a + v, 0);
     const sumCost = c.lines.reduce((a, l) => a + l.cost, 0) || 1;
@@ -1184,7 +1223,7 @@ function profitByPanels(){
 }
 function profitTable(month){
   const ids = new Set(S.jobs.filter(j => j.orderId && monthOf(j.date) === month).map(j => j.orderId));
-  const list = S.orders.filter(o => ids.has(o.id) && !o.stock).map(o => ({o, r:orderResult(o), m:orderMoney(o)})).sort((a, b) => a.r.margin - b.r.margin);
+  const list = S.orders.filter(o => ids.has(o.id) && !isInternal(o)).map(o => ({o, r:orderResult(o), m:orderMoney(o)})).sort((a, b) => a.r.margin - b.r.margin);
   if (!list.length) return '';
   const t = list.reduce((a, x) => ({rev:a.rev + x.r.revenue, cost:a.cost + x.r.cost, profit:a.profit + x.r.profit, planned:a.planned + (x.r.planned || 0)}), {rev:0, cost:0, profit:0, planned:0});
   return `<section class="panel"><div class="panel-h"><h2>Lucro por encomenda</h2><span class="muted">encomendas com impressões em ${new Date(month + '-15').toLocaleDateString('pt-PT', {month:'long', year:'numeric'})}</span></div>
@@ -1254,6 +1293,8 @@ function orderForm(o){
     </tbody></table></div>${stt.items.some(i => +i.qty > 0) ? '' : '-->'}
     ${stockLinesHtml(o)}
     ${stt.fin.length ? `<h3>Acabamento e montagem</h3>${finHtml(o, stt)}` : ''}
+    ${o.repair ? `<div class="hint">Reimpressão da reclamação <button type="button" class="linkbtn" data-act="edit-claim" data-id="${o.repair}">${esc((S.claims.find(c => c.id === o.repair) || {}).number || '')}</button>: sem valor para o cliente; o custo entra na reclamação.</div>` : ''}
+    ${S.claims.filter(c => c.orderId === o.id).map(c => `<div class="badbox">Reclamação <button type="button" class="linkbtn" data-act="edit-claim" data-id="${c.id}">${esc(c.number)}</button> · ${esc(CKIND[c.kind] || '')} · ${c.status === 'resolvida' ? 'resolvida' : 'aberta'}</div>`).join('')}
     ${o.stock ? `<div class="${o.stockIn ? 'okbox' : 'hint'}">${o.stockIn ? `Ordem de produção para stock: deu entrada no stock a ${fmtDate(o.deliveredAt)}.` : stt.status === 'pronta' ? `Tudo pronto. <button type="button" class="btn sm primary" data-act="stock-in" data-id="${o.id}">Dar entrada no stock</button>` : 'Ordem de produção para stock: quando as peças estiverem impressas e montadas, dê entrada no stock (aqui ou em Artigos prontos).'}</div>` : `<section class="panel ocomm"><div class="panel-h"><h3>Cliente: acompanhamento e envio</h3><div class="actions"><button type="button" class="btn sm" data-act="order-link">${o.share ? 'Link de acompanhamento' : 'Criar link para o cliente'}</button><button type="button" class="btn sm primary" data-act="order-notify">Avisar cliente</button></div></div>
       <div class="row">${F('o-carrier', 'Transportadora', sel('o-carrier', [['', '— (sem envio)'], ...['CTT', 'CTT Expresso', 'DPD', 'GLS', 'Outra'].map(x => [x, x])], (o.ship || {}).carrier || ''))}${F('o-track', 'Código de seguimento', inp('o-track', (o.ship || {}).code || '', 'text', 'placeholder="ex.: RR123456789PT"'))}${F('o-trackurl', 'Link de seguimento (outras transportadoras)', inp('o-trackurl', (o.ship || {}).url || '', 'url', 'placeholder="https://…"'))}</div>
       <p class="muted" style="margin:0;font-size:.82rem">${o.share ? 'O cliente tem o link de acompanhamento; a página atualiza-se sozinha. ' : ''}${(o.notices || []).length ? 'Avisos: ' + o.notices.map(n => `${(NOTICE[n.kind] || n.kind).split(' (')[0]} a ${fmtDT(n.at)}`).join(' · ') : 'Ainda não avisou o cliente.'}</p></section>
@@ -1261,7 +1302,7 @@ function orderForm(o){
     <div class="field"><label>Embalagem e materiais da entrega</label>${stockEditor('o', o.packs || [])}<span class="hint">${(o.stockUses || []).length ? `Já descontado do stock na entrega: ${esc(stockText(o.stockUses))}.` : 'São descontados do stock quando a encomenda é marcada como entregue.'}</span></div>
     ${F('o-notes', 'Notas', `<textarea id="o-notes">${esc(o.notes)}</textarea>`)}
     ${jobs.length ? `<h3>Impressões registadas</h3><ul class="alerts">${jobs.map(j => `<li><span class="pill ${j.result === 'sucesso' ? 'ok' : 'bad'}">${j.result === 'sucesso' ? 'OK' : 'Falha'}</span><div class="txt">${esc(j.name)}<small>${fmtDate(j.date)} · ${j.qty || 1} un. · ${hm(j.hours)} · ${num(j.grams)} g</small></div></li>`).join('')}</ul>` : ''}`,
-  {wide:true, extra:`<div class="actions"><button type="button" class="btn danger" data-act="del" data-col="orders" data-id="${o.id}">Eliminar</button><button type="button" class="btn" data-act="order-pdf" data-kind="encomenda">PDF da encomenda</button><button type="button" class="btn" data-act="order-pdf" data-kind="entrega">Comprovativo de entrega</button><button type="button" class="btn" data-act="olabels" data-id="${o.id}">Etiquetas</button>${stt.toPlan && stt.open ? `<button type="button" class="btn" data-act="plan-order" data-id="${o.id}">Planear produção</button>` : ''}</div>`,
+  {wide:true, extra:`<div class="actions"><button type="button" class="btn danger" data-act="del" data-col="orders" data-id="${o.id}">Eliminar</button>${isInternal(o) ? '' : `<button type="button" class="btn" data-act="order-claim">Reclamação</button>`}<button type="button" class="btn" data-act="order-pdf" data-kind="encomenda">PDF da encomenda</button><button type="button" class="btn" data-act="order-pdf" data-kind="entrega">Comprovativo de entrega</button><button type="button" class="btn" data-act="olabels" data-id="${o.id}">Etiquetas</button>${stt.toPlan && stt.open ? `<button type="button" class="btn" data-act="plan-order" data-id="${o.id}">Planear produção</button>` : ''}</div>`,
    handler: async () => { await orderForm.save(); closeDlg(); toast('Encomenda guardada.'); }});
   orderForm.save = async () => {
     const closed = val('o-closed');
@@ -1362,6 +1403,7 @@ function planForm(p){
   let lastPart = p.partId;
   openDlg(isNew ? 'Nova impressão planeada' : 'Impressão planeada', `
     ${ord ? `<p style="margin:0">Encomenda <b class="mono">${esc(ord.number)}</b> · ${esc(clientName(ord) || 'sem cliente')} · prazo ${fmtDate(ord.due)}</p>` : `<div class="row">${F('pf-part', 'Peça do catálogo', `<select id="pf-part"><option value="">— Escolher —</option>${[...S.parts].sort((a, b) => a.name.localeCompare(b.name, 'pt')).map(x => `<option value="${x.id}" ${x.id === p.partId ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select>`)}</div>`}
+    ${printInfoHtml(p.partId)}
     <div class="row">${F('pf-desc', 'Descrição', inp('pf-desc', p.desc))}${F('pf-qty', 'Unidades', inp('pf-qty', p.qty, 'number', 'min="1" step="1"'))}${F('pf-status', 'Estado', sel('pf-status', Object.entries(PSTATUS).map(([k, [l]]) => [k, l]), p.status))}</div>
     <div class="row">${F('pf-printer', 'Impressora', sel('pf-printer', S.printers.map(x => [x.id, x.name + (x.status === 'parada' ? ' (parada)' : '')]), p.printerId))}${F('pf-start', 'Início', inp('pf-start', p.start, 'datetime-local'))}</div>
     <div class="row">${hmInputs('pf', p.hours, 'Duração')}</div>
@@ -1420,7 +1462,8 @@ function finishPlan(p){
 }
 
 /* ---------- vistas: encomendas e produção ---------- */
-function vOrders(){
+function vOrders(){ return vOrdersMain() + claimsPanel(); }
+function vOrdersMain(){
   const f = st.oFilter;
   const rows = S.orders.map(o => ({o, s:orderState(o)})).filter(({s}) => f === 'todas' || (f === 'curso' ? s.open : s.status === f))
     .sort((a, b) => (a.o.due || '9').localeCompare(b.o.due || '9'));
@@ -1501,7 +1544,7 @@ function vProduction(){
   }).join('');
   const chip = (v, l) => `<button class="chip" data-act="filter" data-k="gDays" data-v="${v}" aria-pressed="${st.gDays === v}">${l}</button>`;
   const todayJobs = S.jobs.filter(j => j.date === today());
-  return `<div class="head"><div><div class="eyebrow">Planeamento e registo</div><h1>Produção</h1><p>${S.plan.filter(activePlan).length} impressões na fila · ${todayJobs.length} registadas hoje</p></div>
+  return `<div class="head"><div><div class="eyebrow">Planeamento e registo</div><h1>Produção</h1><p>${S.plan.filter(activePlan).length} impressões na fila · ${todayJobs.length} registadas hoje · <a href="#hoje">Hoje</a> · <a href="#oficina">Ecrã da oficina</a></p></div>
     <div class="actions"><button class="btn" data-act="new-job">Registar impressão avulsa</button><button class="btn primary" data-act="new-plan">Planear impressão</button></div></div>
     <section class="panel"><div class="panel-h"><h2>Encomendas por planear</h2></div>
       ${pend.length ? `<ul class="alerts">${pend.map(({o, s}) => `<li><span class="pill ${s.late ? 'bad' : 'warn'}">${s.late ? 'Atrasada' : s.toPlan + ' un.'}</span><div class="txt">${esc(o.number)} · ${esc(clientName(o) || 'sem cliente')}<small>Prazo ${fmtDate(o.due)} · ${s.items.filter(i => i.toPlan).map(i => `${i.toPlan}× ${i.desc}`).join(', ')}</small></div><button class="btn sm primary" data-act="plan-order" data-id="${o.id}">Planear</button></li>`).join('')}</ul>` : '<div class="empty">Todas as encomendas em curso estão planeadas.</div>'}
@@ -1764,6 +1807,22 @@ function quotePdf(jsPDF, q){
   if (notes.length){ font(7.5, 'bold', acc); T('OBSERVAÇÕES', M, y + 4); font(9, 'normal'); notes.forEach((t, i) => doc.text(t, M, y + 9.5 + i * 4.2)); }
   y = Math.max(by + 11, y + 9.5 + notes.length * 4.2) + 8;
 
+  // brinde para empresa: logótipo do cliente, personalização e preços por quantidade
+  if (q.corp && q.corp.on){
+    const tt = tierTable(q), txt = q.corp.text ? wrap(q.corp.text, CW - 30) : [];
+    const need = 12 + Math.max(txt.length * 4.2, q.corp.logo ? 20 : 0) + (tt.length ? 10 + tt.length * 6 : 0);
+    if (y + need > BOTTOM){ doc.addPage(); y = M; }
+    font(7.5, 'bold', acc); T('PERSONALIZAÇÃO', M, y); y += 4;
+    let lw = 0; if (q.corp.logo){ try{ const pp = doc.getImageProperties(q.corp.logo), r = pp.width / pp.height; let h = 18, w = h * r; if (w > 40){ w = 40; h = w / r; } doc.addImage(q.corp.logo, pp.fileType || 'JPEG', M, y, w, h); lw = w + 5; y += 0; txt.forEach((l, i) => { font(9); doc.text(l, M + lw, y + 5 + i * 4.2); }); y += Math.max(h, txt.length * 4.2 + 2) + 4; }catch(e){ lw = 0; } }
+    if (!lw && txt.length){ font(9); txt.forEach((l, i) => doc.text(l, M, y + 4 + i * 4.2)); y += txt.length * 4.2 + 6; }
+    if (tt.length){
+      font(7.5, 'bold', acc); T('PREÇOS POR QUANTIDADE (COM IVA)', M, y); y += 3;
+      const cx = [M, M + 45, M + 90, M + 130];
+      doc.setFillColor(...light); doc.rect(M, y, 160, 6.5, 'F'); font(8, 'bold', grey); T('Quantidade', cx[0] + 2, y + 4.5); T('Desconto', cx[1] + 2, y + 4.5); T('Preço por unidade', cx[2] + 2, y + 4.5); T('Total', cx[3] + 28, y + 4.5, {align:'right'}); y += 6.5;
+      tt.forEach(r => { font(9.5, 'normal'); T(`${r.qty} un.`, cx[0] + 2, y + 4.6); T(r.disc ? `${num(r.disc)}%` : '—', cx[1] + 2, y + 4.6); font(9.5, 'bold'); T(eur(r.unit), cx[2] + 2, y + 4.6); T(eur(r.total), cx[3] + 28, y + 4.6, {align:'right'}); doc.setDrawColor(...light); doc.setLineWidth(.2); doc.line(M, y + 6.5, M + 160, y + 6.5); y += 6.5; });
+      y += 6;
+    }
+  }
   // condições, pagamento e aceitação
   const ps = paySplit(q, c.total);
   const payLine = ps.pAdj >= 100 ? `Pagamento total na adjudicação: ${eur(ps.adj)}` : ps.pAdj <= 0 ? `Pagamento total na entrega: ${eur(ps.ent)}`
@@ -1799,7 +1858,7 @@ function quoteSnap(q){
   return {number:q.number, date:q.date, validUntil:addDaysStr(q.date, q.validity), deliveryDays:+q.deliveryDays || 0, client:clientName(q), clientNif:cl ? cl.nif || '' : '',
     company:{name:s.company, nif:s.cNif, address:s.cAddress, email:s.cEmail, phone:s.cPhone, web:s.cWeb, color:docColor(s), brand:isBrand(s), logo:(s.logo || '').length < 120000 ? s.logo || '' : ''},
     lines, gross:r2(c.gross), discount:r2(c.discount), net:r2(c.net), vat:q.vat || c.incl ? r2(c.vat) : null, vatPct:s.vat, incl:c.incl, tot:QT.rows, totLabel:QT.label, total:c.total, pAdj:ps.pAdj, adj:ps.adj, pEnt:ps.pEnt, ent:ps.ent,
-    notes:q.notes || '', cond:condText(), iban:s.cIban || ''};
+    notes:q.notes || '', cond:condText(), iban:s.cIban || '', corp:q.corp && q.corp.on ? {text:q.corp.text || '', logo:(q.corp.logo || '').length < 150000 ? q.corp.logo || '' : '', tiers:tierTable(q)} : null};
 }
 // lembretes de orçamentos sem resposta
 function quoteRemind(q){
@@ -1875,6 +1934,7 @@ async function publicQuote(token){
       ${q.lines.map(l => `<tr><td><b>${esc(l.desc)}</b>${l.ref || l.mats ? `<br><small class="muted">${esc([l.ref ? 'Ref. ' + l.ref : '', l.mats].filter(Boolean).join(' · '))}</small>` : ''}</td><td class="r num">${l.qty}</td><td class="r num">${pubEur(l.unit)}</td><td class="r num">${l.disc ? num(l.disc, 1) + '%' : '—'}</td><td class="r num"><b>${pubEur(l.net)}</b></td></tr>`).join('')}
     </tbody></table></div>
     <div class="pub-tot">${q.tot ? q.tot.map(([k, v]) => `<div><span>${esc(k)}</span><span class="num">${esc(v)}</span></div>`).join('') : `${q.discount > .004 ? `<div><span>Subtotal</span><span class="num">${pubEur(q.gross)}</span></div><div><span>Descontos</span><span class="num">-${pubEur(q.discount)}</span></div>` : ''}<div><span>Total sem IVA</span><span class="num">${pubEur(q.net)}</span></div><div><span>IVA${q.vat != null ? ` (${num(q.vatPct)}%)` : ''}</span><span class="num">${q.vat != null ? pubEur(q.vat) : 'Não incluído'}</span></div>`}<div class="big"><span>${esc(q.totLabel || 'Total')}</span><span class="num">${pubEur(q.total)}</span></div></div>
+    ${q.corp ? `<section class="pub-corp"><h3>Personalização</h3><div class="pc-row">${q.corp.logo ? `<img src="${esc(q.corp.logo)}" alt="Logótipo">` : ''}<p>${esc(q.corp.text || '')}</p></div>${(q.corp.tiers || []).length ? `<h3>Preços por quantidade</h3><table class="pub-tiers"><thead><tr><th>Quantidade</th><th>Desconto</th><th>Por unidade</th><th>Total</th></tr></thead><tbody>${q.corp.tiers.map(t => `<tr><td>${t.qty} un.</td><td>${t.disc ? num(t.disc) + '%' : '—'}</td><td class="num">${pubEur(t.unit)}</td><td class="num"><b>${pubEur(t.total)}</b></td></tr>`).join('')}</tbody></table>` : ''}</section>` : ''}
     ${q.notes ? `<section><h3>Observações</h3><p>${esc(q.notes).replace(/\n/g, '<br>')}</p></section>` : ''}
     <section><h3>Pagamento</h3><p>${esc(payLine)}${q.iban ? `<br>Transferência bancária para o IBAN <span class="mono">${esc(q.iban)}</span>.` : ''}</p>${q.cond ? `<p class="muted">${esc(q.cond).replace(/\n/g, '<br>')}</p>` : ''}</section>
     <div id="pub-state">${state}</div>
@@ -2259,11 +2319,11 @@ function spoolForm(s){
     <div class="row">${F('sp-color', 'Cor', inp('sp-color', s.color, 'text', 'placeholder="ex.: Preto mate" required'))}${F('sp-hex', 'Amostra de cor', inp('sp-hex', s.hex, 'color', 'style="height:40px;padding:4px"'))}${F('sp-loc', 'Localização', inp('sp-loc', s.location, 'text', 'placeholder="ex.: Caixa seca A"'))}</div>
     <div class="row">${F('sp-weight', 'Peso líquido (g)', inp('sp-weight', s.weight, 'number', 'min="1" step="1"'))}${F('sp-rem', 'Restante (g)', inp('sp-rem', s.remaining, 'number', 'step="1"'))}${F('sp-tare', 'Peso da bobine vazia (g)', inp('sp-tare', s.tare, 'number', 'min="0" step="1"'), '')}</div>
     <div class="row">${F('sp-lib', 'Material da biblioteca (preço nos orçamentos)', sel('sp-lib', [['', `Automático (${esc((libFind(s.material) || {name:'primeiro do mesmo tipo'}).name)})`]].concat(libMats().map(m => [m.id, `${m.name} · ${eur(m.eurKg)}/kg`])), s.matId || ''))}</div>
-    <div class="row">${F('sp-price', 'Preço pago (€)', inp('sp-price', s.price, 'number', 'min="0" step="0.01"'))}${F('sp-bought', 'Data de compra', inp('sp-bought', s.bought, 'date'))}</div>`,
+    <div class="row">${F('sp-price', 'Preço pago (€)', inp('sp-price', s.price, 'number', 'min="0" step="0.01"'))}${F('sp-bought', 'Data de compra', inp('sp-bought', s.bought, 'date'))}${F('sp-dried', 'Última secagem', inp('sp-dried', s.driedAt || '', 'date'))}</div>`,
   {handler: async () => {
     if (!val('sp-color').trim()){ toast('Indique a cor da bobine.'); return; }
     Object.assign(s, {matId:val('sp-lib'), material:val('sp-mat'), brand:val('sp-brand').trim(), diameter:val('sp-diam'), color:val('sp-color').trim(), hex:val('sp-hex'), location:val('sp-loc').trim(),
-      weight:numv('sp-weight'), remaining:numv('sp-rem'), tare:numv('sp-tare'), price:numv('sp-price'), bought:val('sp-bought')});
+      weight:numv('sp-weight'), remaining:numv('sp-rem'), tare:numv('sp-tare'), price:numv('sp-price'), bought:val('sp-bought'), driedAt:val('sp-dried')});
     await put('spools', s); closeDlg(); toast(isNew ? 'Bobine adicionada.' : 'Bobine atualizada.');
   }});
 }
@@ -2536,6 +2596,7 @@ function spoolDlg(s){
   const rsv = reservations().sp[s.id] || 0, [t, c] = spoolStatus(s);
   const jobs = S.jobs.filter(j => usesOf(j).some(u => u.spoolId === s.id)).sort((a, b) => (b.date || '').localeCompare(a.date || '')).slice(0, 5);
   openDlg(`${s.serial ? s.serial + ' · ' : ''}${spoolLabel(s)}`, `<div class="spool-q">${swatch(s.hex)}<div><b>${esc(s.brand || 'Sem marca')}</b> · ${esc(s.material)}${s.diameter ? ' · ' + esc(s.diameter) + ' mm' : ''} <span class="pill ${c}">${t}</span><small class="muted mono">Código ${esc(spoolCode(s))}</small></div></div>
+    ${dryMats().some(x => String(s.material || '').toUpperCase().startsWith(x)) ? `<p class="${needsDry(s) ? 'badbox' : 'okbox'}" style="margin:0">${needsDry(s) ? 'Precisa de secar antes de usar' : 'Seca'} (${esc(dryText(s))}). <button type="button" class="btn sm" data-act="spool-dried" data-id="${s.id}">Sequei hoje</button></p>` : ''}
     <dl class="meta"><dt>Restante</dt><dd class="num">${num(spoolRemain(s))} / ${num(s.weight)} g</dd>${rsv ? `<dt>Reservado na fila</dt><dd class="num ${rsv > spoolRemain(s) + .5 ? 'neg-txt' : ''}">${num(rsv)} g</dd>` : ''}<dt>Preço</dt><dd>${eur(spoolEurKg(s))}/kg</dd><dt>Comprada</dt><dd>${fmtDate(s.bought)}</dd></dl>
     ${jobs.length ? `<h3>Últimas impressões</h3><ul class="alerts">${jobs.map(j => `<li><span class="pill ${j.result === 'sucesso' ? 'ok' : 'bad'}">${j.result === 'sucesso' ? 'OK' : 'Falha'}</span><div class="txt">${esc(j.name)}<small>${fmtDate(j.date)} · ${num(usesOf(j).filter(u => u.spoolId === s.id).reduce((a, u) => a + u.grams, 0))} g</small></div></li>`).join('')}</ul>` : ''}`,
   {submit:'', extra:`<div class="actions"><button type="button" class="btn" data-act="edit-spool" data-id="${s.id}">Editar</button><button type="button" class="btn primary" data-act="weigh" data-id="${s.id}">Pesar</button></div>`});
@@ -2681,7 +2742,7 @@ function jobForm(j, prefill){
     <div class="row">${F('j-printer', 'Impressora', sel('j-printer', S.printers.map(p => [p.id, p.name]), j.printerId))}</div>
     <div class="field"><label>Filamento gasto, por bobine (até ${MAXF})</label>${filEditor('j', jf.length ? jf : [{spoolId:(S.spools.find(s => spoolRemain(s) > 0) || S.spools[0]).id, mat:'', grams:0}], 'spool')}</div>
     <div class="row">${F('j-h', 'Tempo: horas', inp('j-h', H, 'number', 'min="0" step="1"'))}${F('j-m', 'minutos', inp('j-m', M, 'number', 'min="0" max="59" step="1"'))}</div>
-    <div class="row">${F('j-result', 'Resultado', sel('j-result', [['sucesso', 'Sucesso'], ['falha', 'Falha']], j.result))}<div class="field" id="j-reason-w"><label for="j-reason">Motivo da falha</label>${sel('j-reason', [['', '—'], ['Descolou da base', 'Descolou da base'], ['Entupimento', 'Entupimento'], ['Falta de filamento', 'Falta de filamento'], ['Layer shift', 'Layer shift'], ['Warping', 'Warping'], ['Falha de energia', 'Falha de energia'], ['Outro', 'Outro']], j.reason)}</div></div>
+    <div class="row">${F('j-result', 'Resultado', sel('j-result', [['sucesso', 'Sucesso'], ['falha', 'Falha']], j.result))}<div class="field" id="j-reason-w"><label for="j-reason">Motivo da falha</label>${sel('j-reason', [['', '—'], ...FAIL_CAUSES.map(x => [x, x]), ...(j.reason && !FAIL_CAUSES.includes(j.reason) ? [[j.reason, j.reason]] : [])], j.reason)}</div></div>
     <div class="row">${F('j-client', 'Cliente', sel('j-client', clientOpts([['', 'Sem cliente']]).concat(j.clientId || !j.client ? [] : [['__legacy', j.client + ' (sem ficha)']]), j.clientId || (j.client ? '__legacy' : '')))}${F('j-quote', 'Orçamento associado', sel('j-quote', [['', 'Nenhum']].concat(S.quotes.map(q => [q.id, `${q.number} · ${clientName(q)}`])), j.quoteId))}</div>
     ${F('j-notes', 'Notas', `<textarea id="j-notes">${esc(j.notes)}</textarea>`)}
     <p class="muted" style="margin:0">O filamento gasto é descontado de cada bobine e o tempo é somado às horas da impressora.<span id="j-stk"></span></p>`,
@@ -2977,11 +3038,13 @@ function clientForm(c, after){
     <div class="row">${F('c-name', 'Nome / empresa', inp('c-name', c.name, 'text', 'required'))}${F('c-nif', 'NIF', inp('c-nif', c.nif, 'text', 'inputmode="numeric" maxlength="12"'))}</div>
     <div class="row">${F('c-email', 'Email', inp('c-email', c.email, 'email'))}${F('c-phone', 'Telefone', inp('c-phone', c.phone, 'tel'))}</div>
     ${F('c-address', 'Morada', `<textarea id="c-address">${esc(c.address)}</textarea>`)}
+    <div class="row">${F('c-source', 'Como nos conheceu', sel('c-source', [['', '—'], ...SOURCES.map(x => [x, x])], c.source || ''))}<label class="check" style="align-self:end"><input type="checkbox" id="c-reseller" ${c.reseller ? 'checked' : ''}> Revendedor / loja</label>${F('c-rdisc', 'Desconto de revenda (%)', inp('c-rdisc', c.resaleDisc ?? 30, 'number', 'min="0" max="90" step="1"'))}</div>
     ${F('c-notes', 'Notas', `<textarea id="c-notes">${esc(c.notes)}</textarea>`)}
     ${qs.length ? `<h3>Orçamentos deste cliente</h3><ul class="alerts">${qs.map(q => `<li><span class="pill ${(QSTATUS[q.status] || [])[1] || ''}">${(QSTATUS[q.status] || ['—'])[0]}</span><div class="txt">${esc(q.number)}<small>${fmtDate(q.date)}</small></div><b class="num">${eur(calcQuote(q).total)}</b></li>`).join('')}</ul>` : ''}`,
   {handler: async () => {
     if (!val('c-name').trim()){ toast('Indique o nome do cliente.'); return; }
-    Object.assign(c, {name:val('c-name').trim(), nif:val('c-nif').trim(), email:val('c-email').trim(), phone:val('c-phone').trim(), address:val('c-address').trim(), notes:val('c-notes').trim()});
+    Object.assign(c, {name:val('c-name').trim(), nif:val('c-nif').trim(), email:val('c-email').trim(), phone:val('c-phone').trim(), address:val('c-address').trim(), notes:val('c-notes').trim(), source:val('c-source'), reseller:$('#c-reseller').checked, resaleDisc:numv('c-rdisc')});
+    if (isNew && !c.createdAt) c.createdAt = today();
     await put('clients', c); closeDlg(); toast(isNew ? 'Cliente criado.' : 'Cliente atualizado.');
     if (after) after(c);
   }});
@@ -3021,6 +3084,8 @@ function partForm(p, opts = {}){
       <span class="hint">Filamento deitado fora em cada troca de cor (purga e torre). Se os gramas vieram do G-code do slicer, a purga já está incluída: deixe 0 trocas.</span></div>
     <div class="field"><label>Passos de acabamento (opcional)</label>${stepsEditor('pt', p.steps)}<span class="hint">Ex.: remover suportes, lixar, pintar. O tempo entra no custo da mão de obra e os passos são assinalados na encomenda.</span></div>
     <div class="field"><label>Materiais do stock por unidade</label>${stockEditor('pt', p.mats)}<span class="hint">Ex.: ímanes, parafusos, insertos. Entram no custo do orçamento e são descontados do stock quando regista a impressão.</span></div>
+    ${modelBox('pt', p.model || {})}
+    ${printBox('pt', p.print || {}, p.src || {})}
     ${F('pt-notes', 'Notas', `<textarea id="pt-notes" placeholder="ex.: Imprimir deitada, com suportes">${esc(p.notes)}</textarea>`)}
     <div class="price-box"><div class="row">${F('pt-sell', 'Preço de venda por unidade (€, com IVA)', inp('pt-sell', p.price ?? '', 'number', 'min="0" step="0.01"'))}${F('pt-vat', 'Taxa de IVA (%)', inp('pt-vat', vatOf(p), 'number', 'min="0" max="100" step="1" style="max-width:110px"'))}<div class="field"><label>&nbsp;</label><button type="button" class="btn" data-act="pt-sugg">Usar o preço sugerido</button></div></div>
       <p class="muted" style="margin:0" id="pt-calc"></p></div>`,
@@ -3029,7 +3094,7 @@ function partForm(p, opts = {}){
     $('#pt-sell').placeholder = `Sugestão: ${num(c.price, 2)}`;
     $('#pt-calc').innerHTML = `Custo por unidade: <b class="num">${eur(c.cost)}</b> · preço sugerido com a margem de ${num(s.margin)}% e IVA de ${num(c.rate)}%: <b class="num">${eur(c.price)}</b>${pr != null ? (pf => ` · o seu preço sem IVA é <b class="num">${eur(pr / (1 + c.rate / 100))}</b> e o lucro é <b class="num ${pf < 0 ? 'neg-txt' : ''}">${eur(pf)}</b>${pr > 0 ? ` (${num(pf / (pr / (1 + c.rate / 100)) * 100, 1)}% do preço sem IVA)` : ''}`)(profitOf(pr, c.cost, c.rate)) : ''}. No orçamento entra o preço de venda; só o desconto o altera.`; },
    handler: async () => {
-    const n = readPart();
+    const n = readPart(); { const m = readModel('pt'), pr = readPrint('pt'); if (m) n.model = m; if (pr) n.print = pr; }
     if (!n.name){ toast('Indique o nome da peça.'); return; }
     n.img = IMGV.pt || ''; n.thumb = n.img || n.gthumb || ''; n.files = await filesCommit('pt', p.files);
     if (n.price == null){ n.price = r2(partCalc(n).price); toast(`Sem preço indicado: ficou o sugerido, ${eur(n.price)}.`); }
@@ -3068,6 +3133,8 @@ function artigoForm(p, opts = {}){
     <div class="sum art-sum" id="ar-sum"></div>
     ${imgPicker('ar', p.img, ((p.comps || []).map(c => S.parts.find(x => x.id === c.partId)).find(x => x && x.thumb) || {}).thumb || '')}
     ${filesBox('ar', p.files, p.id)}
+    ${modelBox('ar', p.model || {})}
+    ${(ls => ls.bad.length ? `<p class="badbox" style="margin:0">Atenção: ${ls.bad.map(x => esc(x.name)).join(', ')} ${ls.bad.length === 1 ? 'tem' : 'têm'} licença não comercial. Para vender este artigo precisa de autorização do autor ou de uma licença comercial.</p>` : ls.attrib.length ? `<p class="hint" style="margin:0">Licença com atribuição: indique o autor (${ls.attrib.map(x => esc((x.model || {}).author || x.name)).join(', ')}) na descrição ou etiqueta.</p>` : '')(licenseState(p))}
     ${F('ar-notes', 'Notas', `<textarea id="ar-notes" placeholder="ex.: Colar a base antes de pintar">${esc(p.notes || '')}</textarea>`)}`,
   {wide:true, input: () => {
     $('#ar-fixed-w').hidden = val('ar-pmode') !== 'fixed';
@@ -3086,6 +3153,7 @@ function artigoForm(p, opts = {}){
     if (n.comps.some(c => c.partId === n.id)){ toast('Um artigo não pode conter-se a si próprio.'); return; }
     const first = n.comps.map(c => S.parts.find(x => x.id === c.partId)).find(x => x && x.thumb); n.img = IMGV.ar || ''; n.thumb = n.img || (first ? first.thumb : ''); n.files = await filesCommit('ar', p.files);
     if (hasFixed(n)) n.costRef = r2(partCalc({...expandArt(n), fixedPrice:null}).cost);
+    { const m = readModel('ar'); if (m) n.model = m; }
     await put('parts', n); closeDlg(); toast(isNew ? 'Artigo criado.' : 'Artigo atualizado.');
     if (opts.after) opts.after(n);
   }});
@@ -3117,7 +3185,7 @@ function importPartsDlg(){
 const clientName = o => (S.clients.find(c => c.id === o.clientId) || {}).name || o.client || '';
 function quoteForm(q, opts = {}){
   const s = settings(), isNew = !q;
-  q = q ? cp(q) : {id:uid(), priceRef:'lib', number:nextQuoteNumber(), clientId:opts.clientId || '', client:'', date:today(), validity:15, deliveryDays:s.delivery, status:'rascunho', printerId:(S.printers[0] || {}).id || '', items:[], laborRate:s.labor, laborH:0, extras:0, shipping:0, urgPct:0, failure:s.failure, margin:s.margin, vat:true, vatMode:'incl', notes:''};
+  q = q ? cp(q) : {id:uid(), priceRef:'lib', number:nextQuoteNumber(), clientId:opts.clientId || '', client:'', date:today(), validity:15, deliveryDays:s.delivery, status:'rascunho', printerId:(S.printers[0] || {}).id || '', items:[], laborRate:s.labor, laborH:0, extras:0, shipping:0, urgPct:0, failure:s.failure, margin:s.margin, vat:true, vatMode:'incl', notes:'', ...(opts.corp ? {corp:{on:true, text:opts.corpText || '', tiers:parseTiers('25, 50:5, 100:10')}} : {})};
   if (q.laborRate == null || q.laborRate === '') q.laborRate = s.labor;
   // cópia fixa de cada peça no orçamento (para o valor não mudar sozinho se a peça for alterada)
   (q.items || []).forEach(it => { const pp = it.partId && S.parts.find(x => x.id === it.partId); if (pp) it.thumb = pp.thumb || ''; });
@@ -3149,7 +3217,7 @@ function quoteForm(q, opts = {}){
   const partFils = (p, qty) => filsOf(p).map(f => { if (f.mat && f.mat.startsWith('m:')){ const lib = (libFind(f.mat.slice(2)) || {}).id || f.mat.slice(2); const sp = bestSpool(matType(f.mat), f.hex, f.grams * qty, lib); if (sp) return {mat:'s:' + sp.id, grams:f.grams, hex:f.hex, lib}; return {mat:f.mat, grams:f.grams, hex:f.hex, lib}; } return {mat:f.mat, grams:f.grams, hex:f.hex}; });
   const itemFromPart = (p, qty = 1) => isArt(p) ? {...expandArt(p, partFils, qty), id:uid(), qty, disc:0} : withFils({id:uid(), partId:p.id, desc:p.name, ref:p.ref || '', hours:+p.hours || 0, laborH:+p.laborH || 0, changes:+p.changes || 0, purgeG:p.purgeG ?? null, mats:cp(p.mats || []), steps:cp(p.steps || []), price:p.price ?? null, vatRate:p.vatRate ?? null, thumb:p.thumb || '', qty, disc:0}, partFils(p, qty));
   const addItem = it => { filsOf(it).forEach(f => ensureOpt(f.mat)); snap[it.id] = it; const w = document.createElement('div'); w.innerHTML = itemRow(it); $('#q-items').append(w.firstElementChild); $('#q-empty').hidden = true; };
-  quoteForm.addPart = (pid, qty) => { const p = S.parts.find(x => x.id === pid); if (p){ addItem(itemFromPart(p, qty)); onInput && onInput(); } };
+  quoteForm.addPart = (pid, qty) => { const p = S.parts.find(x => x.id === pid); if (p){ const it = itemFromPart(p, qty), d = resaleDisc(val('q-client')); if (d && !it.disc) it.disc = d; addItem(it); onInput && onInput(); } };
   quoteForm.refreshItem = id => {
     const old = snap[id], p = old && S.parts.find(x => x.id === old.partId); if (!p) return;
     const qty = numv('i-q-' + id) || 1;
@@ -3167,7 +3235,7 @@ function quoteForm(q, opts = {}){
   const read = () => {
     const cid = val('q-client');
     return {...q, number:val('q-number').trim(), clientId:cid === '__new' || cid === '__legacy' ? '' : cid, client:cid === '__new' ? val('qc-name').trim() : cid === '__legacy' ? q.client : clientName({clientId:cid}), date:val('q-date'), validity:numv('q-validity'), deliveryDays:Math.round(numv('q-delivery')), payAdj:Math.min(100, Math.max(0, numv('q-adj'))), status:val('q-status'), printerId:val('q-printer'),
-      laborRate:numv('q-rate'), laborH:numv('q-labor'), extras:numv('q-extras'), shipping:Math.max(0, numv('q-ship')), urgPct:Math.max(0, numv('q-urg')), failure:numv('q-failure'), margin:numv('q-margin'), vat:q.vatMode === 'incl' ? true : $('#q-vat').checked, notes:val('q-notes').trim(),
+      laborRate:numv('q-rate'), laborH:numv('q-labor'), extras:numv('q-extras'), shipping:Math.max(0, numv('q-ship')), urgPct:Math.max(0, numv('q-urg')), failure:numv('q-failure'), margin:numv('q-margin'), vat:q.vatMode === 'incl' ? true : $('#q-vat').checked, corp:readCorp() || q.corp, notes:val('q-notes').trim(),
       items:[...document.querySelectorAll('#q-items .qitem')].map(r => { const id = r.dataset.id; if (isArt(snap[id])){ const vid = val('i-v-' + id), v = vid && variantsOf(S.parts.find(x => x.id === snap[id].partId)).find(x => x.id === vid); const o = {...snap[id], id, qty:Math.max(1, Math.round(numv('i-q-' + id))), disc:Math.min(100, Math.max(0, numv('i-x-' + id)))}; if (v) o.variant = {id:v.id, name:v.name, note:v.note || ''}; else if ($('#i-v-' + id)) delete o.variant; return o; } const fl = filsOf(snap[id]).map((f, k) => { const m = val(`i-m-${id}-${k}`) || f.mat; return {mat:m, grams:f.grams, hex:f.hex, ...(f.lib ? {lib:f.lib} : {})}; }); return withFils({...snap[id], id, qty:Math.max(1, Math.round(numv('i-q-' + id))), disc:Math.min(100, Math.max(0, numv('i-x-' + id)))}, fl); })};
   };
   quoteForm.read = read;
@@ -3186,7 +3254,8 @@ function quoteForm(q, opts = {}){
       <div class="row">${F('q-rate', 'Mão de obra (€/hora)', inp('q-rate', q.laborRate, 'number', 'min="0" step="0.5"'))}${F('q-labor', 'Mão de obra adicional (h)', inp('q-labor', q.laborH || 0, 'number', 'min="0" step="0.25"'))}${F('q-extras', q.vatMode === 'incl' ? 'Extras (€, com IVA)' : 'Extras (€)', inp('q-extras', q.extras, 'number', 'min="0" step="0.01"'))}</div>
       <div class="row">${F('q-failure', 'Margem p/ falhas (%)', inp('q-failure', q.failure, 'number', 'min="0" step="1"'))}${F('q-margin', 'Margem de lucro (%)', inp('q-margin', q.margin, 'number', 'min="0" step="1"'))}</div>
       <p class="hint muted" style="margin:-4px 0 0">As margens só se aplicam às peças sem preço definido e à mão de obra adicional. As peças com preço no catálogo entram com esse preço (só o desconto o altera).</p>
-      <div class="row">${F('q-ship', 'Portes de envio (€, com IVA)', inp('q-ship', q.shipping || 0, 'number', 'min="0" step="0.01"'))}${F('q-urg', 'Taxa de urgência (%)', inp('q-urg', q.urgPct || 0, 'number', 'min="0" step="1"'))}</div>
+      <div class="row">${F('q-ship', 'Portes de envio (€, com IVA)<span class="hint" id="q-ship-h"></span>', inp('q-ship', q.shipping || 0, 'number', 'min="0" step="0.01"'))}${F('q-urg', 'Taxa de urgência (%)', inp('q-urg', q.urgPct || 0, 'number', 'min="0" step="1"'))}</div>
+      ${corpBox(q)}
       <p class="hint muted" style="margin:-4px 0 0">Os portes e a urgência aparecem ao cliente como linhas próprias. A urgência é uma percentagem sobre os artigos (depois dos descontos).</p>
       ${q.vatMode === 'incl' ? `<p class="hint" style="margin:0">Preços com IVA incluído (taxa de cada artigo; por omissão ${num(s.vat)}%).</p>` : `<label class="check"><input type="checkbox" id="q-vat" ${q.vat ? 'checked' : ''}> Incluir IVA (${num(s.vat)}%) <small class="muted">— orçamento antigo, com preços sem IVA</small></label>`}
       <div class="pay-box"><div class="row">${F('q-adj', 'Pagamento na adjudicação (%)', inp('q-adj', q.payAdj ?? s.payAdj, 'number', 'min="0" max="100" step="1"'))}<div class="field"><label>Na entrega</label><div class="pay-ent" id="q-ent"></div></div></div>
@@ -3201,6 +3270,7 @@ function quoteForm(q, opts = {}){
     if (cid !== lastClient){ lastClient = cid; $('#q-addpart').innerHTML = partOpts(cid === '__new' || cid === '__legacy' ? '' : cid); }
     document.querySelectorAll('#q-items .qf').forEach(qf => { const sw = qf.querySelector('.sw'); if (sw) sw.style.background = matHex(qf.querySelector('select').value) || sw.style.background; });
     const n = read(), c = calcQuote(n), L = (l, v, cls = '') => `<div class="l ${cls}"><span>${l}</span><span>${v}</span></div>`;
+    { const sh = shipSuggest(n), h = $('#q-ship-h'); if (h) h.innerHTML = (n.items || []).length ? ` · peso ≈ ${num(sh.g)} g${sh.rate ? ` → ${esc(sh.rate.name)}: <button type="button" class="linkbtn" data-act="use-ship" data-v="${sh.rate.price}">usar ${eur(sh.rate.price)}</button>` : ' (acima do último escalão)'}` : ''; }
     { const key = JSON.stringify((n.items || []).map(it => [it.partId, it.qty])) + n.laborH, box = $('#q-eta');
       if (box && box.dataset.k !== key){ box.dataset.k = key; const e = deliveryEstimate(n);
         box.hidden = !e; if (e) box.innerHTML = `<span><b>Prazo realista: ${e.days} dias úteis</b> (até ${fmtDate(e.date)}). Fila à frente: ${hm(e.queueH)} de impressão; este orçamento: ${hm(e.ownH)}${e.finMin ? ` + ${e.finMin} min de acabamento` : ''}. Impressão pronta a ${fmtDate(e.ready)}.</span><button type="button" class="btn sm" data-act="use-eta" data-v="${e.days}">Usar ${e.days} dias</button>`; } }
@@ -3361,8 +3431,8 @@ function vStock(){
       ${so.map(({o, st: t}) => { const [l, c] = OSTATUS[t.status] || ['—', '']; return `<tr class="click" data-act="edit-order" data-id="${o.id}"><td class="mono">${esc(o.number)}</td><td>${(o.items || []).map(i => `${i.qty} × ${esc(i.desc)}`).join(', ')}</td><td>${fmtDate(o.due)}</td><td><span class="pill ${c}">${l}</span> <small class="muted">${t.done}/${t.total} peças</small></td><td class="r">${t.status === 'pronta' ? `<button class="btn sm primary" data-act="stock-in" data-id="${o.id}">Dar entrada no stock</button>` : ''}</td></tr>`; }).join('')}
     </tbody></table></div></section>` : ''}
     <section class="panel"><div class="panel-h"><h2>Stock</h2><div class="chips"><button class="chip" data-act="filter" data-k="stockAll" data-v="${st.stockAll ? '' : '1'}" aria-pressed="${!!st.stockAll}">Mostrar todos os artigos</button></div></div>
-    ${show.length ? `<div class="tbl-wrap"><table><thead><tr><th>Artigo</th><th class="r">Em stock</th><th class="r">Em produção</th><th class="r">Mínimo</th><th class="r">Preço</th><th></th></tr></thead><tbody>
-      ${show.map(r => `<tr><td>${thumbImg(r.p.thumb, 32)} <b>${esc(r.name)}</b>${r.note ? `<br><small class="muted">${esc(r.note)}</small>` : ''}</td><td class="r num ${r.qty < 0 ? 'neg-txt' : ''}"><b>${r.qty}</b></td><td class="r num">${r.prod || '—'}</td><td class="r num ${r.low ? 'neg-txt' : ''}">${r.min || '—'}</td><td class="r num">${eur(partPrice(r.p))}</td>
+    ${show.length ? `<div class="tbl-wrap"><table><thead><tr><th>Artigo</th><th class="r">Em stock</th><th class="r">Em produção</th><th class="r">Em lojas</th><th class="r">Mínimo</th><th class="r">Preço</th><th></th></tr></thead><tbody>
+      ${show.map(r => `<tr><td>${thumbImg(r.p.thumb, 32)} <b>${esc(r.name)}</b>${r.note ? `<br><small class="muted">${esc(r.note)}</small>` : ''}</td><td class="r num ${r.qty < 0 ? 'neg-txt' : ''}"><b>${r.qty}</b></td><td class="r num">${r.prod || '—'}</td><td class="r num">${consignQty(r.p.id, r.vid) || '—'}</td><td class="r num ${r.low ? 'neg-txt' : ''}">${r.min || '—'}</td><td class="r num">${eur(partPrice(r.p))}</td>
         <td class="r nowrap">${r.low ? `<button class="btn sm primary" data-act="restock" data-id="${r.p.id}" data-v="${r.vid}" data-n="${r.need}">Repor ${r.need}</button> ` : `<button class="btn sm" data-act="stock-order" data-id="${r.p.id}" data-v="${r.vid}">Produzir</button> `}<button class="btn ghost sm" data-act="stock-adj" data-id="${r.p.id}" data-v="${r.vid}">Contar / histórico</button></td></tr>`).join('')}
     </tbody></table></div>` : `<div class="empty">Ainda não há artigos em stock. Use <b>Produzir para stock</b>, ou defina um stock mínimo no artigo (Peças → editar artigo).</div>`}
     <p class="hint muted" style="margin:0">O stock entra quando uma ordem de produção é dada como pronta e sai nas vendas rápidas e nas encomendas ("Usar do stock" na encomenda). O mínimo de cada artigo vale para cada variante.</p></section>`;
@@ -3387,10 +3457,12 @@ function cartAdd(p, v){
 function renderCart(){
   const box = $('#cart'); if (!box) return;
   const t = cartTotals();
-  box.innerHTML = t.lines.length ? `<div class="cart-lines">${t.lines.map(l => `<div class="cart-l"><span class="cl-n">${esc(l.desc)}<small>${eur(l.price)}${stockQty(l.partId, l.variantId) - l.qty < 0 ? ' · <b class="neg-txt">sem stock</b>' : ''}</small></span><span class="cl-q"><button type="button" class="btn ghost sm" data-act="cart-dec" data-k="${esc(l.k)}" aria-label="Menos">−</button><b class="num">${l.qty}</b><button type="button" class="btn ghost sm" data-act="cart-inc" data-k="${esc(l.k)}" aria-label="Mais">+</button></span><b class="num cl-t">${eur(l.price * l.qty)}</b></div>`).join('')}</div>
+  box.innerHTML = t.lines.length ? `<div class="cart-lines">${t.lines.map(l => `<div class="cart-l"><span class="cl-n">${esc(l.desc)}<small>${eur(l.price)}${l.partId && stockQty(l.partId, l.variantId) - l.qty < 0 ? ' · <b class="neg-txt">sem stock</b>' : ''}</small></span><span class="cl-q"><button type="button" class="btn ghost sm" data-act="cart-dec" data-k="${esc(l.k)}" aria-label="Menos">−</button><b class="num">${l.qty}</b><button type="button" class="btn ghost sm" data-act="cart-inc" data-k="${esc(l.k)}" aria-label="Mais">+</button></span><b class="num cl-t">${eur(l.price * l.qty)}</b></div>`).join('')}</div>
     <div class="cart-foot">${CART.disc ? `<span class="muted">Desconto −${eur(t.disc)}</span>` : ''}<button type="button" class="linkbtn" data-act="cart-disc">${CART.disc ? 'Mudar desconto' : 'Desconto'}</button><button type="button" class="linkbtn" data-act="cart-clear">Limpar</button></div>
-    <button type="button" class="btn primary cart-pay" data-act="cart-pay">Cobrar ${eur(t.total)} <small>${t.units} artigo${t.units === 1 ? '' : 's'}</small></button>`
+    <button type="button" class="btn primary cart-pay" data-act="cart-pay">Cobrar ${eur(t.total)} <small>${t.units} artigo${t.units === 1 ? '' : 's'}</small></button>
+    <button type="button" class="btn cart-order" data-act="pos-order">Por encomenda (personalizado, com sinal)</button>`
     : '<p class="muted" style="margin:0">Toque nos artigos para os juntar à venda.</p>';
+  box.innerHTML += `${posExtras().length ? `<div class="pos-extras">${posExtras().map(x => `<button type="button" class="chip" data-act="pos-extra" data-id="${x.id}">+ ${esc(x.name)} ${eur(x.price)}</button>`).join('')}</div>` : ''}<div class="pos-more"><button type="button" class="btn ghost sm" data-act="new-lead" data-v="pessoa">+ Interessado</button></div>`;
 }
 function posPick(p){
   const vs = variantsOf(p); if (!vs.length){ cartAdd(p); return; }
@@ -3401,6 +3473,7 @@ function posCode(t){
   if (!r){ toast(`Não há nenhum artigo com o código ${String(t).trim()}.`); return; }
   if (r.v) cartAdd(r.p, r.v); else posPick(r.p);
 }
+document.addEventListener('keydown', e => { if (e.target && e.target.id === 'todo-text' && e.key === 'Enter'){ e.preventDefault(); const b = document.querySelector('[data-act="todo-add"]'); if (b) b.click(); } });
 document.addEventListener('keydown', e => { if (e.target && e.target.id === 'pos-code' && e.key === 'Enter'){ e.preventDefault(); const t = e.target.value; e.target.value = ''; if (t.trim()) posCode(t); } });
 function salePayDlg(){
   const t = cartTotals(); if (!t.lines.length) return;
@@ -3415,13 +3488,16 @@ function salePayDlg(){
     const pay = (document.querySelector('[name="sp-pay"]:checked') || {}).value || 'dinheiro';
     const sale = {id:uid(), number:nextNumber(S.sales, 'VD'), date:today(), at:new Date().toISOString(), fairId:(saleFair() || {}).id || '', event:(saleFair() || {}).name || saleEvent(), lines:t.lines.map(({k, thumb, ...l}) => l), disc:t.disc, gross:t.gross, total:t.total, net:t.net, pay, cash:pay === 'dinheiro' ? numv('sp-cash') || null : null, note:val('sp-note').trim()};
     await put('sales', sale);
-    for (const l of sale.lines) await stockMove({partId:l.partId, variantId:l.variantId, variantName:l.variantName, qty:-l.qty, kind:'venda', ref:sale.number, refId:sale.id});
+    for (const l of sale.lines.filter(l => l.partId)) await stockMove({partId:l.partId, variantId:l.variantId, variantName:l.variantName, qty:-l.qty, kind:'venda', ref:sale.number, refId:sale.id});
+    const su = usesWithCost(sale.lines.filter(l => l.stockId).map(l => ({stockId:l.stockId, qty:(+l.sqty || 1) * l.qty})));
+    if (su.length){ await applyStock([], su); await put('sales', {...sale, stockUses:su}); }
     CART = []; closeDlg(); toast(`Venda ${sale.number}: ${eur(sale.total)} (${(PAYS.find(x => x[0] === pay) || [, ''])[1]}).${!online || !navigator.onLine ? ' Guardada neste aparelho; será enviada quando houver rede.' : ''}`); render();
   }});
 }
 async function saleCancel(id){
   const sale = S.sales.find(x => x.id === id); if (!sale) return;
   for (const m of S.fstock.filter(m => m.refId === id && m.kind === 'venda')) await del('fstock', m.id);
+  if ((sale.stockUses || []).length) await applyStock(sale.stockUses, []);
   await del('sales', id); toast(`Venda ${sale.number} anulada; os artigos voltaram ao stock.`); render();
 }
 function vSale(){
@@ -3577,8 +3653,9 @@ function vFairs(){
   const next = fs.filter(f => (f.end || f.start) >= t).reverse(), past = fs.filter(f => (f.end || f.start) < t);
   const row = f => { const r = fairResult(f); return `<tr class="click" data-act="edit-fair" data-id="${f.id}" tabindex="0"><td><b>${esc(f.name)}</b>${fairOn(f) ? ' <span class="pill ok">a decorrer</span>' : ''}<br><small class="muted">${esc(f.place || '')}</small></td><td>${fmtDate(f.start)}${f.end && f.end !== f.start ? ' – ' + fmtDate(f.end) : ''}</td><td class="r num">${fairDays(f)}</td><td class="r num">${r.n ? eur(r.total) : '—'}</td><td class="r num">${eur(r.costs)}</td><td class="r num ${r.profit < 0 ? 'neg-txt' : ''}">${r.n || r.costs ? `<b>${eur(r.profit)}</b>` : '—'}</td><td class="r num">${r.n ? eur(r.perDay) : '—'}</td></tr>`; };
   const tbl = list => `<div class="tbl-wrap"><table><thead><tr><th>Feira</th><th>Datas</th><th class="r">Dias</th><th class="r">Vendas</th><th class="r">Custos</th><th class="r">Lucro</th><th class="r">Lucro/dia</th></tr></thead><tbody>${list.map(row).join('')}</tbody></table></div>`;
-  return `<div class="page-h"><div><div class="eyebrow">Vendas</div><h1>Feiras</h1><p class="muted">Agenda das feiras e mercados, custos, o que levar e o lucro de cada uma.</p></div><div class="actions"><a class="btn" href="#venda">Venda rápida</a><button class="btn primary" data-act="new-fair">Nova feira</button></div></div>
-    <section class="panel"><div class="panel-h"><h2>Próximas</h2></div>${next.length ? tbl(next) : '<div class="empty">Sem feiras marcadas. Use <b>Nova feira</b>.</div>'}</section>
+  return `<div class="page-h"><div><div class="eyebrow">Vendas</div><h1>Feiras e campanhas</h1><p class="muted">Agenda das feiras e mercados, custos, o que levar e o lucro de cada uma; datas fortes do ano.</p></div><div class="actions"><a class="btn" href="#venda">Venda rápida</a><button class="btn primary" data-act="new-fair">Nova feira</button></div></div>
+    <section class="panel"><div class="panel-h"><h2>Próximas campanhas</h2><a class="btn ghost sm" href="#definicoes">Escolher datas</a></div>${campaignsHtml(6)}</section>
+    <section class="panel"><div class="panel-h"><h2>Próximas feiras</h2></div>${next.length ? tbl(next) : '<div class="empty">Sem feiras marcadas. Use <b>Nova feira</b>.</div>'}</section>
     ${past.length ? `<section class="panel"><div class="panel-h"><h2>Anteriores</h2></div>${tbl(past)}<p class="hint muted" style="margin:0">Lucro = vendas sem IVA − custo de produção dos artigos − custos da feira (espaço, deslocação e outros).</p></section>` : ''}`;
 }
 
@@ -3589,6 +3666,7 @@ const cashOpen = () => { const f = saleFair(); return S.cash.find(c => c.date ==
 function cashExpected(c){
   const ss = S.sales.filter(x => x.date === c.date && (x.fairId || '') === (c.fairId || '') && (x.at || '') >= (c.openedAt || '') && (!c.closedAt || (x.at || '') <= c.closedAt));
   const e = {dinheiro:+c.openCash || 0, mbway:0, cartao:0, outro:0}; ss.forEach(x => { e[x.pay] = (e[x.pay] || 0) + x.total; });
+  S.orders.forEach(o => (o.payments || []).filter(p => p.pos && p.date === c.date && (p.fairId || '') === (c.fairId || '') && (p.at || '') >= (c.openedAt || '') && (!c.closedAt || (p.at || '') <= c.closedAt)).forEach(p => { e[p.payKey || 'outro'] = (e[p.payKey || 'outro'] || 0) + (+p.amount || 0); ss.push({total:+p.amount || 0}); }));
   Object.keys(e).forEach(k => e[k] = r2(e[k])); return {e, n:ss.length, total:r2(ss.reduce((a, x) => a + x.total, 0))};
 }
 function cashOpenDlg(){
@@ -3703,19 +3781,20 @@ async function priceLabelItems(){
 /* ---------- custos fixos e resultado do mês ---------- */
 const fixedMonthly = (s = settings()) => (s.fixedCosts || []).reduce((a, c) => a + (c.per === 'ano' ? (+c.eur || 0) / 12 : +c.eur || 0), 0);
 function monthResult(month){
-  const ords = S.orders.filter(o => !o.stock && o.closed !== 'cancelada' && (o.date || '').startsWith(month)).map(orderProfit);
+  const ords = S.orders.filter(o => !isInternal(o) && o.closed !== 'cancelada' && (o.date || '').startsWith(month)).map(orderProfit);
   const ss = S.sales.filter(x => (x.date || '').startsWith(month));
   const oRev = ords.reduce((a, p) => a + p.revenue, 0), oPro = ords.reduce((a, p) => a + p.profit, 0);
   const sRev = ss.reduce((a, x) => a + x.net, 0), sPro = sRev - ss.reduce((a, x) => a + saleLinesCost(x), 0);
   const fairs = S.fairs.filter(f => (f.start || '').startsWith(month)), fCost = fairs.reduce((a, f) => a + fairCosts(f), 0);
-  const fixed = fixedMonthly(), gross = oPro + sPro, net = gross - fCost - fixed, rev = oRev + sRev, margin = rev > 0 ? gross / rev : null;
+  const claims = S.claims.filter(c => (c.date || '').startsWith(month)), cCost = claims.reduce((a, c) => a + claimCost(c), 0);
+  const fixed = fixedMonthly(), gross = oPro + sPro, net = gross - fCost - fixed - cCost, rev = oRev + sRev, margin = rev > 0 ? gross / rev : null;
   const need = net < 0 && margin > 0 ? -net / margin : null;
-  return {nOrders:ords.length, nSales:ss.length, oRev, oPro, sRev, sPro, fCost, nFairs:fairs.length, fixed, gross, net, rev, margin, need};
+  return {cCost, nClaims:claims.length, nOrders:ords.length, nSales:ss.length, oRev, oPro, sRev, sPro, fCost, nFairs:fairs.length, fixed, gross, net, rev, margin, need};
 }
 function monthResultPanel(month){
   const r = monthResult(month), s = settings(), L = (l, v, cls = '') => `<div class="l ${cls}"><span>${l}</span><span class="num">${v}</span></div>`;
   return `<section class="panel"><div class="panel-h"><div><h2>Resultado do mês</h2><small class="muted">${new Date(month + '-15').toLocaleDateString('pt-PT', {month:'long', year:'numeric'})} · valores sem IVA</small></div><a class="btn ghost sm" href="#definicoes">Custos fixos</a></div>
-    <div class="sum month-res">${L(`Lucro das encomendas (${r.nOrders})`, eur(r.oPro))}${L(`Lucro das vendas rápidas (${r.nSales})`, eur(r.sPro))}${r.fCost ? L(`Custos das feiras (${r.nFairs})`, '−' + eur(r.fCost)) : ''}${L(`Custos fixos (${(s.fixedCosts || []).length})`, '−' + eur(r.fixed))}<hr>${L('<b>Lucro líquido</b>', `<b>${eur(r.net)}</b>`, r.net < 0 ? 'neg' : 'total')}</div>
+    <div class="sum month-res">${L(`Lucro das encomendas (${r.nOrders})`, eur(r.oPro))}${L(`Lucro das vendas rápidas (${r.nSales})`, eur(r.sPro))}${r.fCost ? L(`Custos das feiras (${r.nFairs})`, '−' + eur(r.fCost)) : ''}${r.cCost ? L(`Reclamações (${r.nClaims})`, '−' + eur(r.cCost)) : ''}${L(`Custos fixos (${(s.fixedCosts || []).length})`, '−' + eur(r.fixed))}<hr>${L('<b>Lucro líquido</b>', `<b>${eur(r.net)}</b>`, r.net < 0 ? 'neg' : 'total')}</div>
     <p style="margin:0">${!(s.fixedCosts || []).length ? 'Indique os custos fixos (renda, internet, programas, quotas…) em Definições para ver o lucro líquido real.' : r.net >= 0 ? `<b>Custos cobertos.</b> Este mês já pagou os custos fixos${r.fCost ? ' e as feiras' : ''}.` : r.need != null ? `Faltam <b>${eur(-r.net)}</b> de lucro para cobrir os custos. Com a margem média deste mês (${num(r.margin * 100, 1)}% do valor sem IVA), são cerca de <b>${eur(r.need)}</b> em vendas sem IVA (<b>${eur(r.need * (1 + (+s.vat || 0) / 100))}</b> com IVA).` : `Faltam <b>${eur(-r.net)}</b> de lucro para cobrir os custos.`}</p></section>`;
 }
 function fixedCostsEditor(list){
@@ -3735,6 +3814,471 @@ function artMargin(p){
   return {p, cost:c.cost, m, min, sugg, low:m < min, rose:p.costRef ? c.cost - p.costRef : 0};
 }
 const lowMargins = () => S.parts.map(artMargin).filter(x => x && x.low);
+
+/* =====================================================================
+   v24 — feira, clientes, oficina e qualidade
+   ===================================================================== */
+const isInternal = o => !!(o && (o.stock || o.repair));
+const SOURCES = ['Instagram', 'Facebook', 'Feira', 'Recomendação', 'Site', 'Google', 'Loja / revendedor', 'Empresa', 'Outro'];
+const payKeyToMethod = k => ({dinheiro:'Numerário', mbway:'MB Way', cartao:'Cartão', outro:'Outro'})[k] || 'Outro';
+
+/* ---------- pedido personalizado na feira ---------- */
+function posOrderDlg(){
+  const lines = CART.filter(l => l.partId && l.qty > 0);
+  if (!lines.length){ toast('Junte primeiro à venda os artigos do pedido.'); return; }
+  const s = settings(), t = cartTotals(), f = saleFair();
+  const total = lines.reduce((a, l) => a + l.price * l.qty, 0) * (t.gross ? t.total / t.gross : 1);
+  const cl = [...S.clients].sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt'));
+  openDlg('Pedido por encomenda', `<p style="margin:0">Para artigos feitos à medida (nome, cor, tamanho…). Cria a encomenda com o sinal pago e o cliente recebe o link para acompanhar.</p>
+    <div class="row">${F('po-client', 'Cliente', sel('po-client', [['__new', '+ Cliente novo'], ...cl.map(c => [c.id, c.name])], '__new'))}</div>
+    <div class="row" id="po-new">${F('po-name', 'Nome', inp('po-name', '', 'text', 'autocomplete="off"'))}${F('po-phone', 'Telemóvel', inp('po-phone', '', 'tel'))}${F('po-email', 'Email (opcional)', inp('po-email', '', 'email'))}</div>
+    <div class="field"><label>Personalização de cada artigo</label><div class="items">${lines.map((l, i) => `<div class="srow">${F('po-c-' + i, `${l.qty} × ${esc(l.desc)}`, inp('po-c-' + i, '', 'text', 'placeholder="ex.: nome Maria, letras douradas"'))}</div>`).join('')}</div></div>
+    <div class="row">${F('po-due', 'Pronto até', inp('po-due', addBusinessDays(today(), s.delivery || 5), 'date'))}${F('po-deliv', 'Entrega', sel('po-deliv', [['levantar', 'Levanta (na próxima feira ou na oficina)'], ['enviar', 'Enviar por correio']], 'levantar'))}</div>
+    <div class="field" id="po-addr-w" hidden><label for="po-addr">Morada de envio</label><textarea id="po-addr"></textarea></div>
+    <div class="row">${F('po-dep', `Sinal recebido agora (total ${eur(total)})`, inp('po-dep', Math.round(total * .5 * 2) / 2, 'number', 'min="0" step="0.5" inputmode="decimal"'))}${F('po-pay', 'Pago com', sel('po-pay', PAYS, 'dinheiro'))}</div>
+    ${F('po-notes', 'Notas', '<textarea id="po-notes"></textarea>')}`,
+  {wide:true, submit:'Criar encomenda', input: () => { $('#po-new').hidden = val('po-client') !== '__new'; $('#po-addr-w').hidden = val('po-deliv') !== 'enviar'; }, handler: async () => {
+    let clientId = val('po-client'), client;
+    if (clientId === '__new'){
+      if (!val('po-name').trim()){ toast('Indique o nome do cliente.'); return; }
+      client = {id:uid(), name:val('po-name').trim(), phone:val('po-phone').trim(), email:val('po-email').trim(), nif:'', address:val('po-addr').trim(), notes:'', source:'Feira', createdAt:today()};
+      await put('clients', client); clientId = client.id;
+    } else client = S.clients.find(c => c.id === clientId);
+    const discPct = t.gross ? (t.gross - t.total) / t.gross * 100 : 0;
+    const items = lines.map((l, i) => { const p = S.parts.find(x => x.id === l.partId), v = l.variantId ? variantsOf(p).find(x => x.id === l.variantId) : null;
+      const it = {...expandArt(p), id:uid(), qty:l.qty, disc:r2(discPct)}; if (v) it.variant = {id:v.id, name:v.name, note:v.note || ''}; it.custom = val('po-c-' + i).trim(); return it; });
+    const q = {id:'', number:'', clientId, client:client ? client.name : '', items, deliveryDays:0, notes:'', vatMode:'incl', vat:true, failure:s.failure, margin:s.margin, laborRate:s.labor, printerId:(S.printers[0] || {}).id, payAdj:50};
+    const o = orderFromQuote(q);
+    o.items.forEach((it, i) => { const c = items[i].custom; if (c){ it.custom = c; it.desc += ` (${c})`; } });
+    const dep = Math.max(0, numv('po-dep')), pk = val('po-pay');
+    Object.assign(o, {due:val('po-due'), source:'feira', fairId:f ? f.id : '', notes:[val('po-deliv') === 'enviar' ? 'Enviar para: ' + val('po-addr').trim() : 'Levanta', val('po-notes').trim()].filter(Boolean).join('\n'),
+      payments:dep ? [{id:uid(), date:today(), amount:r2(dep), method:payKeyToMethod(pk), kind:'adjudicacao', note:'Sinal na feira' + (f ? ' · ' + f.name : ''), pos:true, payKey:pk, fairId:f ? f.id : '', at:new Date().toISOString()}] : []});
+    await put('orders', o); S.orders.some(x => x.id === o.id) || S.orders.push(o);
+    CART = CART.filter(l => !lines.includes(l));
+    let n = o; try{ n = await orderLink(o); }catch(e){}
+    closeDlg(); toast(`Encomenda ${o.number} criada${dep ? ` com sinal de ${eur(dep)}` : ''}.`);
+    if (n.share) noticeDlg(n, 'estado'); else render();
+  }});
+}
+
+/* ---------- extras rápidos na caixa (embrulho, cartão, saco…) ---------- */
+// settings.posExtras [{id, name, price (com IVA), stockId, sqty}]
+const posExtras = () => (settings().posExtras || []).filter(x => x && x.name);
+function cartAddExtra(x){
+  const k = 'x|' + x.id, ex = CART.find(l => l.k === k), st0 = x.stockId && stockById(x.stockId);
+  if (ex) ex.qty++;
+  else CART.push({k, partId:'', variantId:'', variantName:'', extraId:x.id, desc:x.name, qty:1, price:r2(+x.price || 0), vatRate:+settings().vat || 0, cost:st0 ? r2((+st0.avgCost || 0) * (+x.sqty || 1)) : 0, stockId:x.stockId || '', sqty:+x.sqty || 1, thumb:''});
+  renderCart();
+}
+function posExtrasEditor(list){
+  const opts = [['', '— nenhum —']].concat([...S.stock].sort((a, b) => a.name.localeCompare(b.name, 'pt')).map(x => [x.id, x.name]));
+  const row = (x = {}) => { const r = x.id || uid(); return `<div class="srow px-row" data-r="${r}">${F('px-n-' + r, 'Extra', inp('px-n-' + r, x.name || '', 'text', 'placeholder="ex.: Embrulho de oferta"'))}${F('px-p-' + r, 'Preço (€, com IVA)', inp('px-p-' + r, x.price ?? '', 'number', 'min="0" step="0.05"'))}${F('px-s-' + r, 'Gasta do stock', sel('px-s-' + r, opts, x.stockId || ''))}${F('px-q-' + r, 'Quant.', inp('px-q-' + r, x.sqty || 1, 'number', 'min="0" step="any"'))}<button type="button" class="btn ghost" data-act="rm-srow" aria-label="Remover">✕</button></div>`; };
+  posExtrasEditor.row = row;
+  return `<div class="items" id="px-list">${(list || []).map(row).join('')}</div><div class="srow-add"><button type="button" class="btn sm" data-act="add-px">Adicionar extra</button></div>`;
+}
+const readPosExtras = () => [...document.querySelectorAll('#px-list .px-row')].map(r => ({id:r.dataset.r, name:val('px-n-' + r.dataset.r).trim(), price:r2(numv('px-p-' + r.dataset.r)), stockId:val('px-s-' + r.dataset.r), sqty:numv('px-q-' + r.dataset.r) || 1})).filter(x => x.name);
+
+/* ---------- interessados e empresas (leads) ---------- */
+// lead: {id, kind:'pessoa'|'empresa', name, company, phone, email, interest, fairId, source, consent, consentAt, stage, nextDate, nextAction, notes, clientId, optOut, lastMsgAt, createdAt}
+const STAGES = {a_contactar:['A contactar', ''], contactado:['Contactado', 'info'], proposta:['Proposta enviada', 'warn'], ganho:['Ganho', 'ok'], perdido:['Perdido', 'bad']};
+const CONSENT_TXT = 'Aceito receber mensagens da Serras3D sobre novidades, artigos e próximas feiras. Posso pedir para deixar de receber a qualquer momento.';
+function leadForm(l, preset = {}){
+  const isNew = !l; l = l ? cp(l) : {id:uid(), kind:'pessoa', name:'', company:'', phone:'', email:'', interest:'', source:'Feira', fairId:(saleFair() || {}).id || '', consent:false, stage:'a_contactar', nextDate:'', nextAction:'', notes:'', createdAt:today(), ...preset};
+  const emp = l.kind === 'empresa';
+  openDlg(isNew ? (emp ? 'Nova empresa a contactar' : 'Novo interessado') : (l.company || l.name), `
+    ${emp ? `<div class="row">${F('ld-company', 'Empresa', inp('ld-company', l.company, 'text'))}${F('ld-name', 'Pessoa de contacto', inp('ld-name', l.name, 'text'))}</div>` : F('ld-name', 'Nome', inp('ld-name', l.name, 'text', 'autocomplete="off"'))}
+    <div class="row">${F('ld-phone', 'Telemóvel', inp('ld-phone', l.phone, 'tel'))}${F('ld-email', 'Email', inp('ld-email', l.email, 'email'))}</div>
+    ${F('ld-interest', emp ? 'Ideia / necessidade' : 'Interessado em', inp('ld-interest', l.interest, 'text', emp ? 'placeholder="ex.: 100 porta-chaves com logótipo para o Natal"' : 'placeholder="ex.: bonecos de Natal, candeeiros"'))}
+    <div class="row">${F('ld-source', 'Origem', sel('ld-source', SOURCES.map(x => [x, x]), l.source || 'Feira'))}${S.fairs.length ? F('ld-fair', 'Feira', sel('ld-fair', [['', '—'], ...S.fairs.map(f => [f.id, f.name])], l.fairId || '')) : ''}</div>
+    ${emp ? `<div class="row">${F('ld-stage', 'Estado', sel('ld-stage', Object.entries(STAGES).map(([k, [t]]) => [k, t]), l.stage))}${F('ld-next', 'Próximo contacto', inp('ld-next', l.nextDate || '', 'date'))}${F('ld-naction', 'O que fazer', inp('ld-naction', l.nextAction || '', 'text', 'placeholder="ex.: ligar a confirmar quantidades"'))}</div>` : ''}
+    <label class="check"><input type="checkbox" id="ld-consent" ${l.consent ? 'checked' : ''}> ${CONSENT_TXT}</label>
+    ${l.optOut ? '<p class="badbox" style="margin:0">Pediu para deixar de receber mensagens.</p>' : ''}
+    ${F('ld-notes', 'Notas', `<textarea id="ld-notes">${esc(l.notes || '')}</textarea>`)}`,
+  {extra:isNew ? '' : `<div class="actions"><button type="button" class="btn danger" data-act="del" data-col="leads" data-id="${l.id}">Eliminar</button>${l.clientId ? '' : `<button type="button" class="btn" data-act="lead-client" data-id="${l.id}">Passar a cliente</button>`}${emp ? `<button type="button" class="btn" data-act="lead-quote" data-id="${l.id}">Orçamento de brinde</button>` : ''}<button type="button" class="btn" data-act="lead-optout" data-id="${l.id}">${l.optOut ? 'Voltar a aceitar mensagens' : 'Pediu para sair'}</button></div>`,
+   handler: async () => {
+    const n = {...l, name:val('ld-name').trim(), phone:val('ld-phone').trim(), email:val('ld-email').trim(), interest:val('ld-interest').trim(), source:val('ld-source'), notes:val('ld-notes').trim()};
+    if ($('#ld-fair')) n.fairId = val('ld-fair');
+    if (emp) Object.assign(n, {company:val('ld-company').trim(), stage:val('ld-stage'), nextDate:val('ld-next'), nextAction:val('ld-naction').trim()});
+    const c = $('#ld-consent').checked; if (c && !l.consent) n.consentAt = new Date().toISOString(); n.consent = c;
+    if (!n.name && !n.company){ toast('Indique o nome.'); return; }
+    if (!n.phone && !n.email){ toast('Indique o telemóvel ou o email.'); return; }
+    await put('leads', n); closeDlg(); toast(isNew ? 'Contacto guardado.' : 'Contacto atualizado.'); render();
+  }});
+}
+async function leadToClient(l){
+  const c = {id:uid(), name:l.company || l.name, phone:l.phone, email:l.email, nif:'', address:'', notes:[l.kind === 'empresa' && l.name ? 'Contacto: ' + l.name : '', l.interest].filter(Boolean).join('\n'), source:l.source || (l.kind === 'empresa' ? 'Empresa' : 'Feira'), createdAt:today()};
+  await put('clients', c); await put('leads', {...l, clientId:c.id, stage:l.kind === 'empresa' && l.stage === 'a_contactar' ? 'contactado' : l.stage}); return c;
+}
+function broadcastDlg(list){
+  const ok = list.filter(l => l.consent && !l.optOut);
+  if (!ok.length){ toast('Nenhum destes contactos aceitou receber mensagens.'); return; }
+  const f = S.fairs.filter(x => (x.end || x.start) >= today()).sort((a, b) => a.start.localeCompare(b.start))[0];
+  const msg = `Olá! Daqui é a Serras3D 🎄 ${f ? `Vamos estar na ${f.name}${f.place ? ' (' + f.place + ')' : ''} a ${fmtDate(f.start)}${f.end && f.end !== f.start ? ' – ' + fmtDate(f.end) : ''}. ` : ''}Temos artigos novos feitos por nós em impressão 3D. Até breve!\n\nSe não quiser receber mais mensagens, responda "SAIR".`;
+  const emails = ok.filter(l => l.email).map(l => l.email), wa = ok.filter(l => l.phone);
+  openDlg(`Mensagem para ${ok.length} contacto${ok.length === 1 ? '' : 's'}`, `<p style="margin:0">Só aparecem os contactos que deram consentimento e não pediram para sair (${list.length - ok.length} excluído${list.length - ok.length === 1 ? '' : 's'}).</p>
+    ${F('bc-msg', 'Mensagem', `<textarea id="bc-msg" style="min-height:140px">${esc(msg)}</textarea>`)}
+    ${emails.length ? `<div class="actions" style="justify-content:flex-start"><button type="button" class="btn" data-act="bc-email">Email para ${emails.length} (em Bcc)</button><button type="button" class="btn ghost" data-act="bc-copy">Copiar mensagem</button></div>` : ''}
+    ${wa.length ? `<h3>WhatsApp (um a um)</h3><ul class="alerts">${wa.map(l => `<li><div class="txt">${esc(l.company || l.name)}<small>${esc(l.phone)}${l.lastMsgAt ? ' · última mensagem a ' + fmtDate(l.lastMsgAt.slice(0, 10)) : ''}</small></div><button type="button" class="btn sm" data-act="bc-wa" data-id="${l.id}">Enviar</button></li>`).join('')}</ul>` : ''}`,
+  {submit:''});
+  broadcastDlg.list = ok;
+}
+function vLeads(kind){
+  const all = S.leads.filter(l => (l.kind || 'pessoa') === kind);
+  const fl = st.leadFair || '', list = all.filter(l => !fl || l.fairId === fl).sort((a, b) => kind === 'empresa' ? ((a.nextDate || '9') .localeCompare(b.nextDate || '9')) : (b.createdAt || '').localeCompare(a.createdAt || ''));
+  if (kind === 'empresa'){
+    const by = Object.keys(STAGES).map(k => [k, all.filter(l => (l.stage || 'a_contactar') === k).length]);
+    return `<div class="actions" style="margin-bottom:12px"><button class="btn primary" data-act="new-lead" data-v="empresa">Nova empresa</button></div>
+      <div class="chips">${by.map(([k, n]) => `<span class="pill ${STAGES[k][1]}">${STAGES[k][0]}: ${n}</span>`).join(' ')}</div>
+      ${list.length ? `<div class="tbl-wrap"><table><thead><tr><th>Empresa</th><th>Contacto</th><th>Ideia</th><th>Estado</th><th>Próximo contacto</th><th></th></tr></thead><tbody>
+        ${list.map(l => { const [t, c] = STAGES[l.stage || 'a_contactar']; const late = l.nextDate && l.nextDate <= today() && !['ganho', 'perdido'].includes(l.stage); return `<tr class="click" data-act="edit-lead" data-id="${l.id}"><td><b>${esc(l.company || '—')}</b></td><td>${esc(l.name || '')}<br><small class="muted">${esc([l.phone, l.email].filter(Boolean).join(' · '))}</small></td><td>${esc(l.interest || '')}</td><td><span class="pill ${c}">${t}</span></td><td class="${late ? 'neg-txt' : ''}">${l.nextDate ? fmtDate(l.nextDate) : '—'}${l.nextAction ? `<br><small class="muted">${esc(l.nextAction)}</small>` : ''}</td><td class="r"><button class="btn ghost sm" data-act="lead-quote" data-id="${l.id}">Orçamento</button></td></tr>`; }).join('')}
+      </tbody></table></div>` : '<div class="empty">Ainda não há empresas. Registe aqui as empresas a quem quer propor brindes (Natal, eventos, ofertas a clientes).</div>'}`;
+  }
+  return `<div class="actions" style="margin-bottom:12px"><button class="btn primary" data-act="new-lead" data-v="pessoa">Novo interessado</button>${list.length ? `<button class="btn" data-act="broadcast">Mensagem a todos${fl ? ' desta feira' : ''}</button>` : ''}</div>
+    ${S.fairs.length ? `<div class="chips"><button class="chip" data-act="filter" data-k="leadFair" data-v="" aria-pressed="${!fl}">Todas as feiras</button>${S.fairs.filter(f => all.some(l => l.fairId === f.id)).map(f => `<button class="chip" data-act="filter" data-k="leadFair" data-v="${f.id}" aria-pressed="${fl === f.id}">${esc(f.name)}</button>`).join('')}</div>` : ''}
+    ${list.length ? `<div class="tbl-wrap"><table><thead><tr><th>Nome</th><th>Contacto</th><th>Interesse</th><th>Origem</th><th>Consentimento</th><th></th></tr></thead><tbody>
+      ${list.map(l => `<tr class="click" data-act="edit-lead" data-id="${l.id}"><td><b>${esc(l.name)}</b>${l.clientId ? ' <span class="pill ok">cliente</span>' : ''}</td><td>${esc([l.phone, l.email].filter(Boolean).join(' · '))}</td><td>${esc(l.interest || '')}</td><td>${esc(l.source || '')}${l.fairId ? `<br><small class="muted">${esc((S.fairs.find(f => f.id === l.fairId) || {}).name || '')}</small>` : ''}</td><td>${l.optOut ? '<span class="pill bad">Saiu</span>' : l.consent ? `<span class="pill ok">Sim</span> <small class="muted">${fmtDate((l.consentAt || '').slice(0, 10))}</small>` : '<span class="pill">Não</span>'}</td><td></td></tr>`).join('')}
+    </tbody></table></div><p class="hint muted" style="margin:0">Só envie mensagens a quem deu consentimento (RGPD). Se alguém pedir para sair, abra o contacto e carregue em "Pediu para sair".</p>` : '<div class="empty">Ainda não há interessados. Na venda rápida, use o botão "Interessado" para registar contactos na feira.</div>'}`;
+}
+
+/* ---------- origem dos clientes ---------- */
+function sourcesPanel(){
+  const per = st.profPer || 'ano', t = today(), from = per === 'mes' ? t.slice(0, 7) + '-01' : per === '3m' ? addDaysStr(t, -91) : per === 'ano' ? t.slice(0, 4) + '-01-01' : '';
+  const g = {};
+  S.orders.filter(o => !isInternal(o) && o.closed !== 'cancelada' && (!from || (o.date || '') >= from)).forEach(o => {
+    const c = S.clients.find(x => x.id === o.clientId), k = (c && c.source) || (o.source === 'feira' ? 'Feira' : o.source === 'consignacao' ? 'Loja / revendedor' : 'Não indicada'), pf = orderProfit(o);
+    const r = g[k] = g[k] || {cl:new Set(), n:0, rev:0, profit:0}; if (o.clientId) r.cl.add(o.clientId); r.n++; r.rev += pf.revenue; r.profit += pf.profit; });
+  const rows = Object.entries(g).sort((a, b) => b[1].profit - a[1].profit); if (!rows.length) return '';
+  return `<section class="panel"><div class="panel-h"><h2>Encomendas por origem do cliente</h2><span class="muted">${PROF_PER[per]}</span></div><div class="tbl-wrap"><table><thead><tr><th>Origem</th><th class="r">Clientes</th><th class="r">Encomendas</th><th class="r">Faturado s/ IVA</th><th class="r">Lucro</th><th class="r">Lucro/encomenda</th></tr></thead><tbody>
+    ${rows.map(([k, r]) => `<tr><td>${esc(k)}</td><td class="r num">${r.cl.size}</td><td class="r num">${r.n}</td><td class="r num">${eur(r.rev)}</td><td class="r num ${r.profit < 0 ? 'neg-txt' : ''}"><b>${eur(r.profit)}</b></td><td class="r num">${eur(r.profit / r.n)}</td></tr>`).join('')}
+  </tbody></table></div><p class="hint muted" style="margin:0">Indique a origem na ficha de cada cliente (Clientes → Editar dados).</p></section>`;
+}
+
+/* ---------- revendedores e consignação ---------- */
+// cliente: reseller (bool), resaleDisc (%). consignação: {id, clientId, date, kind:'entrega'|'acerto', lines:[{partId, variantId, variantName, desc, qty, sold, returned, price, cost}], orderId, note}
+const resaleDisc = cid => { const c = S.clients.find(x => x.id === cid); return c && c.reseller ? +c.resaleDisc || 0 : 0; };
+function consignBalance(cid){
+  const b = {};
+  S.consign.filter(c => !cid || c.clientId === cid).forEach(c => c.lines.forEach(l => {
+    const k = (cid ? '' : c.clientId + '#') + l.partId + '|' + (l.variantId || ''), r = b[k] = b[k] || {clientId:c.clientId, partId:l.partId, variantId:l.variantId || '', variantName:l.variantName || '', desc:l.desc, left:0, price:l.price, cost:l.cost};
+    if (c.kind === 'entrega'){ r.left += +l.qty || 0; r.price = l.price; r.cost = l.cost; } else r.left -= (+l.sold || 0) + (+l.returned || 0); }));
+  return Object.values(b).filter(r => r.left > 0);
+}
+const consignQty = (pid, vid = '') => consignBalance('').filter(r => r.partId === pid && r.variantId === (vid || '')).reduce((a, r) => a + r.left, 0);
+function consignDeliverDlg(c){
+  const rows = stockRows().filter(r => r.qty > 0), d = +c.resaleDisc || 0;
+  if (!rows.length){ toast('Não há artigos prontos em stock para deixar.'); return; }
+  openDlg(`Deixar à consignação · ${c.name}`, `<p style="margin:0">Os artigos saem do seu stock e passam a contar como "na loja". Preço de revenda = preço de venda − ${num(d)}% (pode mudar).</p>
+    <div class="tbl-wrap"><table><thead><tr><th>Artigo</th><th class="r">Em stock</th><th style="width:100px">Deixar</th><th style="width:120px">Preço revenda (€)</th></tr></thead><tbody>
+    ${rows.map((r, i) => `<tr><td>${esc(r.name)}</td><td class="r num">${r.qty}</td><td>${inp('cd-q-' + i, 0, 'number', `min="0" max="${r.qty}" step="1" data-cd="${r.p.id}|${r.vid}"`)}</td><td>${inp('cd-p-' + i, r2(partPrice(r.p) * (1 - d / 100)), 'number', 'min="0" step="0.05"')}</td></tr>`).join('')}
+    </tbody></table></div>${F('cd-note', 'Nota', inp('cd-note', '', 'text', 'placeholder="ex.: guia de remessa nº…"'))}`,
+  {wide:true, submit:'Registar entrega', handler: async () => {
+    const lines = []; rows.forEach((r, i) => { const q = Math.max(0, Math.round(numv('cd-q-' + i))); if (q) lines.push({partId:r.p.id, variantId:r.vid, variantName:r.vname, desc:r.name, qty:Math.min(q, r.qty), price:r2(numv('cd-p-' + i)), cost:r2(unitCostOf(r.p))}); });
+    if (!lines.length){ toast('Indique as quantidades.'); return; }
+    const rec = {id:uid(), clientId:c.id, date:today(), kind:'entrega', lines, note:val('cd-note').trim()};
+    await put('consign', rec);
+    for (const l of lines) await stockMove({partId:l.partId, variantId:l.variantId, variantName:l.variantName, qty:-l.qty, kind:'consignacao', ref:c.name, refId:rec.id});
+    closeDlg(); toast(`${lines.reduce((a, l) => a + l.qty, 0)} artigos deixados em ${c.name}.`); clientCard(S.clients.find(x => x.id === c.id));
+  }});
+}
+function consignSettleDlg(c){
+  const rows = consignBalance(c.id); if (!rows.length){ toast('Esta loja não tem artigos à consignação.'); return; }
+  openDlg(`Acerto da consignação · ${c.name}`, `<p style="margin:0">Indique quantos a loja vendeu (cria uma encomenda já entregue, por pagar, com o valor de revenda) e quantos devolveu (voltam ao seu stock).</p>
+    <div class="tbl-wrap"><table><thead><tr><th>Artigo</th><th class="r">Na loja</th><th class="r">Preço revenda</th><th style="width:90px">Vendidos</th><th style="width:90px">Devolvidos</th></tr></thead><tbody>
+    ${rows.map((r, i) => `<tr><td>${esc(r.desc)}</td><td class="r num">${r.left}</td><td class="r num">${eur(r.price)}</td><td>${inp('cs-s-' + i, 0, 'number', `min="0" max="${r.left}" step="1"`)}</td><td>${inp('cs-r-' + i, 0, 'number', `min="0" max="${r.left}" step="1"`)}</td></tr>`).join('')}
+    </tbody></table></div><p class="muted" id="cs-out" style="margin:0"></p>`,
+  {wide:true, submit:'Registar acerto', input: () => { const v = rows.reduce((a, r, i) => a + Math.max(0, numv('cs-s-' + i)) * r.price, 0); $('#cs-out').textContent = `A receber: ${eur(v)}`; }, handler: async () => {
+    const lines = rows.map((r, i) => ({...r, sold:Math.max(0, Math.round(numv('cs-s-' + i))), returned:Math.max(0, Math.round(numv('cs-r-' + i)))})).filter(l => l.sold || l.returned);
+    if (!lines.length){ toast('Indique vendidos ou devolvidos.'); return; }
+    if (lines.some(l => l.sold + l.returned > l.left)){ toast('Há linhas com mais artigos do que os que estão na loja.'); return; }
+    const rec = {id:uid(), clientId:c.id, date:today(), kind:'acerto', lines:lines.map(l => ({partId:l.partId, variantId:l.variantId, variantName:l.variantName, desc:l.desc, sold:l.sold, returned:l.returned, price:l.price, cost:l.cost}))};
+    const sold = lines.filter(l => l.sold);
+    if (sold.length){
+      const s = settings(), items = sold.map(l => { const p = S.parts.find(x => x.id === l.partId); const it = {...(p ? expandArt(p) : {kind:'artigo', desc:l.desc, comps:[], mats:[], steps:[], costs:[]}), id:uid(), qty:l.sold, disc:0, fixedPrice:l.price}; const v = p && l.variantId ? variantsOf(p).find(x => x.id === l.variantId) : null; if (v) it.variant = {id:v.id, name:v.name, note:v.note || ''}; return it; });
+      const o = orderFromQuote({id:'', number:'', clientId:c.id, client:c.name, items, deliveryDays:0, notes:'', vatMode:'incl', vat:true, failure:s.failure, margin:s.margin, laborRate:s.labor, printerId:(S.printers[0] || {}).id, payAdj:0});
+      const cost = sold.reduce((a, l) => a + l.cost * l.sold, 0);
+      Object.assign(o, {source:'consignacao', closed:'entregue', deliveredAt:today(), fromStock:Object.fromEntries(o.items.map(it => [it.id, it.qty])), plannedCost:r2(cost), plannedProfit:r2(o.net - cost), notes:'Acerto de consignação de ' + fmtDate(today()), packs:[]});
+      await put('orders', o); rec.orderId = o.id; S.orders.some(x => x.id === o.id) || S.orders.push(o);
+    }
+    await put('consign', rec);
+    for (const l of lines.filter(l => l.returned)) await stockMove({partId:l.partId, variantId:l.variantId, variantName:l.variantName, qty:l.returned, kind:'devolucao', ref:c.name, refId:rec.id});
+    closeDlg(); toast(`Acerto registado${sold.length ? ': criada a encomenda a receber' : ''}.`); clientCard(S.clients.find(x => x.id === c.id));
+  }});
+}
+function consignHtml(c){
+  if (!c.reseller) return '';
+  const b = consignBalance(c.id), hist = S.consign.filter(x => x.clientId === c.id).sort((a, b2) => (b2.date || '').localeCompare(a.date || '')).slice(0, 8);
+  const val0 = b.reduce((a, r) => a + r.left * r.price, 0);
+  return `<h3>Consignação <small class="muted">(revenda −${num(+c.resaleDisc || 0)}%)</small></h3>
+    ${b.length ? `<div class="tbl-wrap"><table><thead><tr><th>Artigo na loja</th><th class="r">Unid.</th><th class="r">Preço revenda</th></tr></thead><tbody>${b.map(r => `<tr><td>${esc(r.desc)}</td><td class="r num">${r.left}</td><td class="r num">${eur(r.price)}</td></tr>`).join('')}</tbody></table></div><p class="muted" style="margin:0">Valor na loja: ${eur(val0)}</p>` : '<p class="muted" style="margin:0">Sem artigos na loja.</p>'}
+    <div class="actions" style="justify-content:flex-start"><button type="button" class="btn sm" data-act="consign-deliver" data-id="${c.id}">Deixar artigos</button>${b.length ? `<button type="button" class="btn sm primary" data-act="consign-settle" data-id="${c.id}">Fazer acerto</button>` : ''}</div>
+    ${hist.length ? `<ul class="alerts">${hist.map(h => `<li><span class="pill ${h.kind === 'entrega' ? 'info' : 'ok'}">${h.kind === 'entrega' ? 'Entrega' : 'Acerto'}</span><div class="txt">${fmtDate(h.date)}<small>${h.lines.map(l => h.kind === 'entrega' ? `${l.qty} × ${esc(l.desc)}` : `${esc(l.desc)}: ${l.sold} vendidos, ${l.returned} devolvidos`).join(' · ')}</small></div></li>`).join('')}</ul>` : ''}`;
+}
+
+/* ---------- calendário de campanhas ---------- */
+function easter(y){ const a = y % 19, b = Math.floor(y / 100), c = y % 100, d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25), g = Math.floor((b - f + 1) / 3), h = (19 * a + b - d - g + 15) % 30, i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451), mo = Math.floor((h + l - 7 * m + 114) / 31), da = (h + l - 7 * m + 114) % 31 + 1; return ymd(new Date(y, mo - 1, da, 12)); }
+const nthDow = (y, m, dow, n) => { const d = new Date(y, m - 1, 1, 12); while (d.getDay() !== dow) d.setDate(d.getDate() + 1); d.setDate(d.getDate() + 7 * (n - 1)); return ymd(d); };
+function campaignsOf(y){
+  const p = (m, d) => `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  const thanks = nthDow(y, 11, 4, 4), bf = addDaysStr(thanks, 1);
+  const base = [['namorados', 'Dia dos Namorados', p(2, 14)], ['carnaval', 'Carnaval', addDaysStr(easter(y), -47)], ['pai', 'Dia do Pai', p(3, 19)], ['pascoa', 'Páscoa', easter(y)], ['mae', 'Dia da Mãe', nthDow(y, 5, 0, 1)], ['crianca', 'Dia da Criança', p(6, 1)], ['santos', 'Santos Populares', p(6, 13)], ['avos', 'Dia dos Avós', p(7, 26)], ['aulas', 'Regresso às aulas', p(9, 15)], ['halloween', 'Halloween', p(10, 31)], ['blackfriday', 'Black Friday', bf], ['natal', 'Natal', p(12, 25)]];
+  const s = settings(), off = new Set(s.campOff || []);
+  return base.filter(c => !off.has(c[0])).map(([id, name, date]) => ({id, name, date})).concat((s.campaigns || []).filter(c => c.name && /^\d\d-\d\d$/.test(c.md || '')).map(c => ({id:'c_' + c.name, name:c.name, date:`${y}-${c.md}`, custom:true})));
+}
+function upcomingCampaigns(days = 120){
+  const y = +today().slice(0, 4), t = today(), lim = addDaysStr(t, days);
+  return campaignsOf(y).concat(campaignsOf(y + 1)).filter(c => c.date >= t && c.date <= lim).sort((a, b) => a.date.localeCompare(b.date));
+}
+// o que vendeu nas 4 semanas antes da mesma data do ano passado (encomendas e vendas rápidas)
+function campaignHistory(c){
+  const ly = (+c.date.slice(0, 4) - 1) + c.date.slice(4), from = addDaysStr(ly, -28), to = addDaysStr(ly, 2), by = {};
+  S.orders.filter(o => !isInternal(o) && o.closed !== 'cancelada' && o.date >= from && o.date <= to).forEach(o => (o.items || []).forEach(it => { const k = it.desc; by[k] = (by[k] || 0) + (+it.qty || 0); }));
+  S.sales.filter(x => x.date >= from && x.date <= to).forEach(x => x.lines.forEach(l => { by[l.desc] = (by[l.desc] || 0) + l.qty; }));
+  return Object.entries(by).sort((a, b) => b[1] - a[1]).slice(0, 5);
+}
+function campaignsHtml(n = 4){
+  const lead = +(settings().campLead ?? 30), list = upcomingCampaigns(150).slice(0, n);
+  if (!list.length) return '<p class="muted" style="margin:0">Sem campanhas nos próximos meses.</p>';
+  return `<ul class="alerts">${list.map(c => { const d = Math.round((new Date(c.date + 'T12:00') - new Date(today() + 'T12:00')) / 864e5), h = campaignHistory(c), soon = d <= lead;
+    return `<li><span class="pill ${soon ? 'warn' : 'info'}">${d === 0 ? 'hoje' : d + ' dias'}</span><div class="txt">${esc(c.name)} · ${fmtDate(c.date)}<small>${h.length ? 'No ano passado: ' + h.map(([k, q]) => `${q} × ${esc(k)}`).join(', ') : soon ? 'Altura de preparar artigos, fotografias e publicações.' : 'Sem vendas registadas nesta altura no ano passado.'}</small></div></li>`; }).join('')}</ul>`;
+}
+
+/* ---------- brindes para empresas (no orçamento) ---------- */
+// q.corp {on, text, logo, tiers:[{qty, disc}]}
+const parseTiers = t => String(t || '').split(/[,;\s]+/).map(x => x.trim()).filter(Boolean).map(x => { const [a, b] = x.split(':'); return {qty:Math.max(1, Math.round(+a || 0)), disc:Math.max(0, Math.min(90, +(b || 0) || 0))}; }).filter(x => x.qty > 0).slice(0, 6);
+const tiersText = ts => (ts || []).map(t => t.disc ? `${t.qty}:${t.disc}` : `${t.qty}`).join(', ');
+function tierTable(q){
+  const ts = (q.corp && q.corp.on && q.corp.tiers) || []; if (!ts.length || !(q.items || []).length) return [];
+  const base = (q.items || []).reduce((a, it) => a + (+it.qty || 0), 0) || 1;
+  return ts.map(t => { const k = t.qty / base; const qq = {...q, items:(q.items || []).map(it => ({...it, qty:Math.max(1, Math.round((+it.qty || 0) * k)), disc:Math.max(+it.disc || 0, t.disc)})), shipping:0, urgPct:0, extras:0, laborH:q.laborH};
+    const c = calcQuote(qq), n = qq.items.reduce((a, it) => a + it.qty, 0); return {qty:n, disc:t.disc, unit:r2(c.lines.reduce((a, l) => a + l.net, 0) / n), total:r2(c.total)}; });
+}
+function corpBox(q){
+  const c = q.corp || {};
+  return `<details class="corp" ${c.on ? 'open' : ''}><summary>Brinde para empresa (logótipo do cliente e preços por quantidade)</summary>
+    <label class="check"><input type="checkbox" id="q-corp" ${c.on ? 'checked' : ''}> Orçamento de brinde personalizado</label>
+    ${F('q-corp-text', 'Personalização', inp('q-corp-text', c.text || '', 'text', 'placeholder="ex.: logótipo gravado em relevo, cor da marca, embalagem individual"'))}
+    ${F('q-corp-tiers', 'Mostrar preços para as quantidades (com desconto %)', inp('q-corp-tiers', tiersText(c.tiers), 'text', 'placeholder="ex.: 25, 50:5, 100:10, 250:15"') + '<span class="hint">Cada valor é uma quantidade total; ":5" aplica 5% de desconto. Aparece ao cliente como tabela de preços.</span>')}
+    ${imgPicker('qc', c.logo || '', '')}</details>`;
+}
+const readCorp = () => $('#q-corp') ? {on:$('#q-corp').checked, text:val('q-corp-text').trim(), tiers:parseTiers(val('q-corp-tiers')), logo:IMGV.qc || ''} : undefined;
+
+/* ---------- origem e licença dos modelos ---------- */
+const LICENSES = {
+  proprio:['Modelo próprio', true], comprado:['Comprado com licença comercial', true], cc0:['CC0 (domínio público)', true], 'cc-by':['CC BY (atribuição)', true, 'atribuir'], 'cc-by-sa':['CC BY-SA', true, 'atribuir'], 'cc-by-nd':['CC BY-ND (sem alterações)', true, 'atribuir'],
+  'cc-by-nc':['CC BY-NC (não comercial)', false], 'cc-by-nc-sa':['CC BY-NC-SA (não comercial)', false], 'cc-by-nc-nd':['CC BY-NC-ND (não comercial)', false], pessoal:['Só uso pessoal (Standard Digital File License, etc.)', false], gpl:['GPL / outra licença livre', true, 'atribuir'], desconhecida:['Não sei', null]};
+const MSOURCES = ['Feito por mim', 'Printables', 'MakerWorld', 'Thingiverse', 'Cults3D', 'MyMiniFactory', 'Etsy / loja', 'Encomenda do cliente', 'Outro'];
+function modelBox(px, m = {}){
+  return `<details class="mlic" ${m.license ? '' : ''}><summary>Origem e licença do modelo 3D ${m.license ? `<span class="pill ${LICENSES[m.license] && LICENSES[m.license][1] === false ? 'bad' : LICENSES[m.license] && LICENSES[m.license][1] ? 'ok' : 'warn'}">${esc((LICENSES[m.license] || ['?'])[0])}</span>` : '<span class="pill warn">por indicar</span>'}</summary>
+    <div class="row">${F(px + '-msrc', 'Origem', sel(px + '-msrc', [['', '—'], ...MSOURCES.map(x => [x, x])], m.source || ''))}${F(px + '-mlic', 'Licença', sel(px + '-mlic', [['', '—'], ...Object.entries(LICENSES).map(([k, [l]]) => [k, l])], m.license || ''))}</div>
+    <div class="row">${F(px + '-murl', 'Link do modelo', inp(px + '-murl', m.url || '', 'url', 'placeholder="https://…"'))}${F(px + '-mauth', 'Autor', inp(px + '-mauth', m.author || '', 'text'))}</div>
+    <span class="hint">Modelos "não comercial" ou "uso pessoal" não podem ser vendidos sem autorização do autor (ou uma licença comercial). As licenças CC BY pedem que indique o autor.</span></details>`;
+}
+const readModel = px => $('#' + px + '-mlic') ? {source:val(px + '-msrc'), license:val(px + '-mlic'), url:val(px + '-murl').trim(), author:val(px + '-mauth').trim()} : undefined;
+// licença efetiva de um artigo: a pior entre o próprio artigo e as peças
+function licenseState(p){
+  const list = [p, ...(isArt(p) ? (p.comps || []).map(c => S.parts.find(x => x.id === c.partId)).filter(Boolean) : [])];
+  const bad = list.filter(x => x.model && LICENSES[x.model.license] && LICENSES[x.model.license][1] === false);
+  const unknown = list.filter(x => !x.model || !x.model.license || x.model.license === 'desconhecida');
+  const attrib = list.filter(x => x.model && LICENSES[x.model.license] && LICENSES[x.model.license][2] === 'atribuir');
+  return {bad, unknown, attrib, ok:!bad.length && !unknown.length};
+}
+const forSale = p => hasFixed(p) || stockAny(p.id) || S.sales.some(x => x.lines.some(l => l.partId === p.id)) || S.orders.some(o => !o.closed && (o.items || []).some(it => it.partId === p.id));
+
+/* ---------- definições de impressão por peça ---------- */
+const PRINT_F = [['profile', 'Perfil do slicer', 'text', 'ex.: 0.20mm Standard @BBL A1'], ['layer', 'Altura de camada (mm)', 'number', '0.2'], ['nozzle', 'Bico (mm)', 'number', '0.4'], ['infill', 'Enchimento (%)', 'number', '15'], ['walls', 'Paredes', 'number', '2'], ['tNozzle', 'Temp. bico (°C)', 'number', ''], ['tBed', 'Temp. base (°C)', 'number', ''], ['supports', 'Suportes', 'text', 'ex.: árvore, só na base'], ['adhesion', 'Aderência', 'text', 'ex.: brim 5 mm, cola'], ['plate', 'Placa / posição', 'text', 'ex.: PEI texturada, deitada']];
+function printBox(px, pr = {}, src = {}){
+  const v = k => pr[k] ?? (k === 'layer' ? src.layer : k === 'nozzle' ? src.nozzle : '') ?? '';
+  return `<details class="pset"><summary>Definições de impressão ${Object.values(pr).some(x => x !== '' && x != null) ? '<span class="pill ok">guardadas</span>' : ''}</summary>
+    <div class="row">${PRINT_F.slice(0, 5).map(([k, l, t, ph]) => F(`${px}-pr-${k}`, l, inp(`${px}-pr-${k}`, v(k) ?? '', t, `${t === 'number' ? 'step="any" min="0"' : ''} placeholder="${esc(ph)}"`))).join('')}</div>
+    <div class="row">${PRINT_F.slice(5).map(([k, l, t, ph]) => F(`${px}-pr-${k}`, l, inp(`${px}-pr-${k}`, v(k) ?? '', t, `${t === 'number' ? 'step="any" min="0"' : ''} placeholder="${esc(ph)}"`))).join('')}</div>
+    ${F(`${px}-pr-notes`, 'Notas para imprimir igual', `<textarea id="${px}-pr-notes" placeholder="ex.: ironing no topo, pausa na camada 34 para trocar de cor">${esc(pr.notes || '')}</textarea>`)}</details>`;
+}
+const readPrint = px => { if (!$(`#${px}-pr-profile`)) return undefined; const o = {}; PRINT_F.forEach(([k, , t]) => { const x = val(`${px}-pr-${k}`).trim(); if (x !== '') o[k] = t === 'number' ? +x : x; }); const n = val(`${px}-pr-notes`).trim(); if (n) o.notes = n; return o; };
+const printSummary = p => { const pr = p && p.print || {}; const bits = [pr.profile, pr.layer ? pr.layer + ' mm' : '', pr.nozzle ? 'bico ' + pr.nozzle : '', pr.infill != null && pr.infill !== '' ? pr.infill + '% enchimento' : '', pr.walls ? pr.walls + ' paredes' : '', pr.tNozzle ? pr.tNozzle + '/' + (pr.tBed || '–') + ' °C' : '', pr.supports ? 'suportes: ' + pr.supports : '', pr.adhesion, pr.plate].filter(Boolean); return {text:bits.join(' · '), notes:pr.notes || ''}; };
+function printInfoHtml(partId){
+  const p = S.parts.find(x => x.id === partId); if (!p) return '';
+  const s = printSummary(p); if (!s.text && !s.notes) return '';
+  return `<div class="pinfo"><b>Definições de impressão</b>${s.text ? `<span>${esc(s.text)}</span>` : ''}${s.notes ? `<small>${esc(s.notes)}</small>` : ''}</div>`;
+}
+
+/* ---------- secagem do filamento ---------- */
+const DRY_DEF = ['PETG', 'TPU', 'PA', 'Nylon', 'PC', 'ASA', 'PVA', 'PLA-CF', 'PETG-CF'];
+const dryMats = () => (settings().dryMats || DRY_DEF).map(x => String(x).toUpperCase());
+const needsDry = sp => { if (!sp) return false; const m = String(sp.material || '').toUpperCase(); if (!dryMats().some(x => m === x || m.startsWith(x))) return false; const days = +(settings().dryDays ?? 10); return !sp.driedAt || Math.round((new Date(today() + 'T12:00') - new Date(sp.driedAt + 'T12:00')) / 864e5) > days; };
+const dryText = sp => sp && sp.driedAt ? `seca a ${fmtDate(sp.driedAt)}` : 'nunca seca';
+// bobines a usar nas próximas 48 h (impressões planeadas) que precisam de secar
+function dryDue(){
+  const lim = Date.now() + 48 * 3600e3, out = {};
+  S.plan.filter(p => p.status === 'planeada' && p.start && new Date(p.start).getTime() < lim).forEach(p => filsOf(p).forEach(f => { const id = (f.spoolId || (String(f.mat || '').startsWith('s:') ? f.mat.slice(2) : '')); const sp = S.spools.find(x => x.id === id); if (sp && needsDry(sp)){ out[sp.id] = out[sp.id] || {sp, plans:[]}; out[sp.id].plans.push(p); } }));
+  return Object.values(out);
+}
+
+/* ---------- portes automáticos ---------- */
+// settings.shipRates [{name, maxG, price}], settings.packG (embalagem)
+const SHIP_DEF = [{name:'Até 100 g', maxG:100, price:1.5}, {name:'Até 500 g', maxG:500, price:3.5}, {name:'Até 1 kg', maxG:1000, price:4.5}, {name:'Até 2 kg', maxG:2000, price:5.5}, {name:'Até 5 kg', maxG:5000, price:8}];
+const shipRates = () => (settings().shipRates && settings().shipRates.length ? settings().shipRates : SHIP_DEF).slice().sort((a, b) => a.maxG - b.maxG);
+function quoteWeight(q){
+  const g = (q.items || []).reduce((a, it) => a + (isArt(it) ? artTotals(it).g : sumG(filsOf(it)) + purgeOf(it) * 0) * (+it.qty || 0), 0);
+  return Math.round((g || 0) + +(settings().packG ?? 150));
+}
+function shipSuggest(q){ const g = quoteWeight(q), r = shipRates().find(x => g <= x.maxG); return {g, rate:r || null}; }
+function shipRatesEditor(list){
+  const row = (x = {}) => { const r = uid(); return `<div class="srow sr-row" data-r="${r}">${F('sr-n-' + r, 'Escalão', inp('sr-n-' + r, x.name || '', 'text', 'placeholder="ex.: Correio registado até 500 g"'))}${F('sr-g-' + r, 'Até (g)', inp('sr-g-' + r, x.maxG ?? '', 'number', 'min="1" step="1"'))}${F('sr-p-' + r, 'Preço (€, com IVA)', inp('sr-p-' + r, x.price ?? '', 'number', 'min="0" step="0.05"'))}<button type="button" class="btn ghost" data-act="rm-srow" aria-label="Remover">✕</button></div>`; };
+  shipRatesEditor.row = row;
+  return `<div class="items" id="sr-list">${(list && list.length ? list : SHIP_DEF).map(row).join('')}</div><div class="srow-add"><button type="button" class="btn sm" data-act="add-sr">Adicionar escalão</button></div>`;
+}
+const readShipRates = () => [...document.querySelectorAll('#sr-list .sr-row')].map(r => ({name:val('sr-n-' + r.dataset.r).trim(), maxG:Math.round(numv('sr-g-' + r.dataset.r)), price:r2(numv('sr-p-' + r.dataset.r))})).filter(x => x.maxG > 0);
+
+/* ---------- reclamações e reparações ---------- */
+// reclamação: {id, number REC-AAAA-NNN, date, orderId, clientId, partIds[], items (texto), kind, desc, action, refund, cost, repairOrderId, status 'aberta'|'resolvida', resolvedAt, notes}
+const CKIND = {partida:'Chegou partida', defeito:'Defeito de impressão', erro:'Erro na encomenda (cor, tamanho…)', durou:'Partiu-se com o uso', outro:'Outro'};
+const CACT = {reimprimir:'Reimprimir / substituir', reparar:'Reparar', reembolso:'Reembolsar', desconto:'Desconto numa próxima compra', nada:'Sem custo para nós'};
+const repairCost = cl => { const o = cl.repairOrderId && S.orders.find(x => x.id === cl.repairOrderId); if (!o) return 0; const r = orderResult(o); return r.nJobs ? r.cost : +o.plannedCost || 0; };
+const claimCost = cl => (+cl.cost || 0) + (+cl.refund || 0) + repairCost(cl);
+function claimForm(cl, orderId){
+  const isNew = !cl, o0 = S.orders.find(o => o.id === (cl ? cl.orderId : orderId));
+  cl = cl ? cp(cl) : {id:uid(), number:nextNumber(S.claims, 'REC'), date:today(), orderId:orderId || '', clientId:o0 ? o0.clientId : '', partIds:[], kind:'partida', desc:'', action:'reimprimir', refund:0, cost:0, status:'aberta', notes:''};
+  const o = S.orders.find(x => x.id === cl.orderId);
+  const arts = o ? (o.items || []) : [];
+  openDlg(isNew ? 'Nova reclamação' : `Reclamação ${cl.number}`, `
+    ${o ? `<p style="margin:0">Encomenda <b class="mono">${esc(o.number)}</b> · ${esc(clientName(o) || 'sem cliente')} · entregue ${o.deliveredAt ? fmtDate(o.deliveredAt) : '—'}</p>` : `<div class="row">${F('cl-order', 'Encomenda', sel('cl-order', [['', '— sem encomenda —'], ...S.orders.filter(x => !isInternal(x)).sort((a, b) => (b.date || '').localeCompare(a.date || '')).slice(0, 60).map(x => [x.id, `${x.number} · ${clientName(x) || ''}`])], cl.orderId))}</div>`}
+    ${arts.length ? `<div class="field"><label>Artigos com problema</label><div class="lb-list">${arts.map(it => `<label class="check"><input type="checkbox" data-clp="${esc(it.partId || '')}" data-cli="${it.id}" ${(cl.items || []).some(x => x.id === it.id) ? 'checked' : ''}> ${esc(it.desc)} <span class="muted">(${it.qty})</span></label>`).join('')}</div></div>` : ''}
+    <div class="row">${F('cl-date', 'Data', inp('cl-date', cl.date, 'date'))}${F('cl-kind', 'Problema', sel('cl-kind', Object.entries(CKIND), cl.kind))}${F('cl-action', 'Solução', sel('cl-action', Object.entries(CACT), cl.action))}</div>
+    ${F('cl-desc', 'O que aconteceu', `<textarea id="cl-desc">${esc(cl.desc)}</textarea>`)}
+    <div class="row">${F('cl-refund', 'Reembolso / desconto (€)', inp('cl-refund', cl.refund || 0, 'number', 'min="0" step="0.01"'))}${F('cl-cost', 'Outros custos (€: portes, materiais…)', inp('cl-cost', cl.cost || 0, 'number', 'min="0" step="0.01"'))}${F('cl-status', 'Estado', sel('cl-status', [['aberta', 'Aberta'], ['resolvida', 'Resolvida']], cl.status))}</div>
+    ${cl.repairOrderId ? `<p class="hint" style="margin:0">Reimpressão: <button type="button" class="linkbtn" data-act="edit-order" data-id="${cl.repairOrderId}">${esc((S.orders.find(x => x.id === cl.repairOrderId) || {}).number || 'ordem')}</button> · custo ${eur(repairCost(cl))}</p>` : ''}
+    ${!isNew ? `<p style="margin:0">Custo total da reclamação: <b>${eur(claimCost(cl))}</b></p>` : ''}`,
+  {extra:`<div class="actions">${isNew ? '' : `<button type="button" class="btn danger" data-act="del" data-col="claims" data-id="${cl.id}">Eliminar</button>`}${!cl.repairOrderId && o ? `<button type="button" class="btn" data-act="claim-repair">Guardar e criar reimpressão</button>` : ''}</div>`,
+   handler: async () => { await claimForm.save(); closeDlg(); toast('Reclamação guardada.'); render(); }});
+  claimForm.save = async () => {
+    const oid = $('#cl-order') ? val('cl-order') : cl.orderId, oo = S.orders.find(x => x.id === oid);
+    const items = [...document.querySelectorAll('[data-cli]:checked')].map(i => { const it = (oo && oo.items || []).find(x => x.id === i.dataset.cli); return it ? {id:it.id, partId:it.partId || '', desc:it.desc, qty:+it.qty || 1} : null; }).filter(Boolean);
+    const st0 = val('cl-status');
+    const n = {...cl, orderId:oid, clientId:oo ? oo.clientId : cl.clientId, items, partIds:items.map(x => x.partId).filter(Boolean), date:val('cl-date'), kind:val('cl-kind'), action:val('cl-action'), desc:val('cl-desc').trim(), refund:numv('cl-refund'), cost:numv('cl-cost'), status:st0, resolvedAt:st0 === 'resolvida' ? (cl.resolvedAt || today()) : ''};
+    await put('claims', n); cl = n; return n;
+  };
+}
+async function claimRepair(){
+  const cl = await claimForm.save(), o = S.orders.find(x => x.id === cl.orderId); if (!o) return;
+  const ids = new Set((cl.items || []).map(x => x.id)), items = (o.items || []).filter(it => !ids.size || ids.has(it.id)).map(it => ({...cp(it), id:uid(), stepsDone:{}}));
+  const r = {...cp(o), id:uid(), number:nextNumber(S.orders.filter(x => x.repair), 'REP'), repair:cl.id, quoteId:'', quoteNumber:'', date:today(), due:addBusinessDays(today(), 3), closed:'', deliveredAt:'', total:0, net:0, payments:[], payAdj:0, fromStock:{}, stockUses:[], asmUses:[], notices:[], share:undefined, ship:undefined, items,
+    notes:`Reimpressão da reclamação ${cl.number} (encomenda ${o.number}).`, plannedCost:r2(items.reduce((a, it) => a + unitCostOf(S.parts.find(p => p.id === it.partId) || it) * (+it.qty || 1), 0))};
+  r.plannedProfit = -r.plannedCost; delete r.share; delete r.ship;
+  await put('orders', r); await put('claims', {...cl, repairOrderId:r.id});
+  closeDlg(); toast(`Criada a reimpressão ${r.number}.`); orderForm(r);
+}
+function claimsPanel(){
+  const open = S.claims.filter(c => c.status !== 'resolvida').sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+  return `<section class="panel"><div class="panel-h"><h2>Reclamações ${open.length ? `<span class="pill warn">${open.length} aberta${open.length === 1 ? '' : 's'}</span>` : ''}</h2><button class="btn ghost sm" data-act="new-claim">Nova reclamação</button></div>
+    ${S.claims.length ? `<div class="tbl-wrap"><table><thead><tr><th>Nº</th><th>Data</th><th>Encomenda / cliente</th><th>Problema</th><th>Solução</th><th class="r">Custo</th><th>Estado</th></tr></thead><tbody>
+    ${[...open, ...S.claims.filter(c => c.status === 'resolvida').sort((a, b) => (b.date || '').localeCompare(a.date || '')).slice(0, 10)].map(c => { const o = S.orders.find(x => x.id === c.orderId); return `<tr class="click" data-act="edit-claim" data-id="${c.id}"><td class="mono">${esc(c.number)}</td><td>${fmtDate(c.date)}</td><td>${o ? esc(o.number) + ' · ' : ''}${esc(clientName(o || c) || '—')}<br><small class="muted">${esc((c.items || []).map(x => x.desc).join(', '))}</small></td><td>${esc(CKIND[c.kind] || c.kind)}</td><td>${esc(CACT[c.action] || c.action)}</td><td class="r num">${eur(claimCost(c))}</td><td><span class="pill ${c.status === 'resolvida' ? 'ok' : 'warn'}">${c.status === 'resolvida' ? 'Resolvida' : 'Aberta'}</span></td></tr>`; }).join('')}
+    </tbody></table></div>` : '<p class="muted" style="margin:0">Sem reclamações. Para registar uma, abra a encomenda e use "Reclamação".</p>'}</section>`;
+}
+function claimsReport(){
+  const per = st.profPer || 'ano', t = today(), from = per === 'mes' ? t.slice(0, 7) + '-01' : per === '3m' ? addDaysStr(t, -91) : per === 'ano' ? t.slice(0, 4) + '-01-01' : '';
+  const cs = S.claims.filter(c => !from || c.date >= from); if (!cs.length) return '';
+  const by = {}; cs.forEach(c => { const its = (c.items || []).length ? c.items : [{desc:'(sem artigo indicado)'}]; const share = claimCost(c) / its.length; its.forEach(it => { const k = it.desc.replace(/\s*\(.*\)$/, ''); const r = by[k] = by[k] || {n:0, cost:0, kinds:{}}; r.n++; r.cost += share; r.kinds[CKIND[c.kind] || c.kind] = (r.kinds[CKIND[c.kind] || c.kind] || 0) + 1; }); });
+  return `<section class="panel"><div class="panel-h"><h2>Reclamações por artigo</h2><span class="muted">${PROF_PER[per]} · ${cs.length} reclamaç${cs.length === 1 ? 'ão' : 'ões'} · ${eur(cs.reduce((a, c) => a + claimCost(c), 0))}</span></div><div class="tbl-wrap"><table><thead><tr><th>Artigo</th><th class="r">Reclamações</th><th>Problemas</th><th class="r">Custo</th></tr></thead><tbody>
+    ${Object.entries(by).sort((a, b) => b[1].cost - a[1].cost).map(([k, r]) => `<tr><td>${esc(k)}</td><td class="r num">${r.n}</td><td>${Object.entries(r.kinds).map(([x, n]) => `${esc(x)} (${n})`).join(', ')}</td><td class="r num">${eur(r.cost)}</td></tr>`).join('')}
+  </tbody></table></div></section>`;
+}
+
+/* ---------- causas das falhas ---------- */
+const FAIL_CAUSES = ['Descolou da base', 'Warping', 'Entupimento', 'Falta de filamento', 'Filamento húmido', 'Layer shift', 'Suportes / ponte', 'Erro no ficheiro / slicer', 'Falha de energia', 'Outro'];
+function jobCostOf(j){
+  const s = settings(), pr = S.printers.find(p => p.id === j.printerId) || {}, h = +j.hours || 0;
+  const mat = usesOf(j).reduce((a, u) => a + u.grams / 1000 * spoolEurKg(S.spools.find(x => x.id === u.spoolId)), 0);
+  return mat + h * ((+pr.watts || 0) / 1000 * (+s.kwh || 0) + (pr.life ? (+pr.price || 0) / +pr.life : 0));
+}
+function failPanel(jobs){
+  const fs = jobs.filter(j => j.result === 'falha'); if (!fs.length) return '';
+  const g = (key) => { const o = {}; fs.forEach(j => { const k = key(j) || 'Sem motivo'; const r = o[k] = o[k] || {n:0, g:0, h:0, eur:0}; r.n++; r.g += sumG(usesOf(j)); r.h += +j.hours || 0; r.eur += jobCostOf(j); }); return Object.entries(o).sort((a, b) => b[1].eur - a[1].eur); };
+  const tbl = (title, rows) => `<div><h3>${title}</h3><div class="tbl-wrap"><table><thead><tr><th></th><th class="r">Falhas</th><th class="r">Filamento</th><th class="r">Horas</th><th class="r">Custo</th></tr></thead><tbody>${rows.map(([k, r]) => `<tr><td>${esc(k)}</td><td class="r num">${r.n}</td><td class="r num">${num(r.g)} g</td><td class="r num">${hm(r.h)}</td><td class="r num"><b>${eur(r.eur)}</b></td></tr>`).join('')}</tbody></table></div></div>`;
+  const tot = fs.reduce((a, j) => a + jobCostOf(j), 0);
+  const mat = j => { const u = usesOf(j)[0]; const sp = u && S.spools.find(x => x.id === u.spoolId); return sp ? sp.material : ''; };
+  return `<section class="panel"><div class="panel-h"><h2>Falhas: onde se perde dinheiro</h2><span class="muted">${fs.length} falha${fs.length === 1 ? '' : 's'} · ${eur(tot)} (filamento, energia e desgaste)</span></div>
+    <div class="prof-grid">${tbl('Por causa', g(j => j.reason))}${tbl('Por impressora', g(j => (S.printers.find(p => p.id === j.printerId) || {}).name))}${tbl('Por material', g(mat))}</div></section>`;
+}
+
+/* ---------- ecrã "Hoje" ---------- */
+const doneKey = () => 'g3d-hoje-' + today();
+const doneSet = () => { try{ return new Set(JSON.parse(localStorage.getItem(doneKey()) || '[]')); }catch(e){ return new Set(); } };
+function todayTasks(){
+  const now = Date.now(), soon = now + 2 * 3600e3, T = [], add = (sec, key, title, sub, btn) => T.push({sec, key, title, sub, btn});
+  const pn = id => (S.printers.find(p => p.id === id) || {}).name || '';
+  S.plan.filter(p => p.status === 'a_imprimir').forEach(p => { const e = planEnd(p).getTime(); add('impressora', 'run-' + p.id, `${p.desc}`, `${pn(p.printerId)} · ${e <= now ? '<b>já deve ter terminado</b>' : 'termina às ' + fmtDT(localDT(planEnd(p))).slice(-5)}`, `<button class="btn sm ${e <= now ? 'primary' : ''}" data-act="plan-done" data-id="${p.id}">Registar fim</button>`); });
+  S.plan.filter(p => p.status === 'planeada' && p.start && new Date(p.start).getTime() <= soon).sort((a, b) => a.start.localeCompare(b.start)).forEach(p => { const dry = filsOf(p).map(f => S.spools.find(x => x.id === (f.spoolId || String(f.mat || '').replace(/^s:/, '')))).filter(sp => sp && needsDry(sp));
+    add('lancar', 'go-' + p.id, p.desc, `${pn(p.printerId)} · ${fmtDT(p.start)}${printSummary(S.parts.find(x => x.id === p.partId)).text ? ' · ' + esc(printSummary(S.parts.find(x => x.id === p.partId)).text) : ''}${dry.length ? ` · <b class="neg-txt">secar ${dry.map(sp => esc(sp.serial || sp.color)).join(', ')}</b>` : ''}`, `<button class="btn sm" data-act="plan-start" data-id="${p.id}">Iniciar</button>`); });
+  dryDue().forEach(({sp, plans}) => add('lancar', 'dry-' + sp.id, `Secar a bobine ${sp.serial || ''} ${spoolLabel(sp)}`, `${dryText(sp)} · usada em ${plans.length} impressão(ões) nas próximas 48 h`, `<button class="btn sm" data-act="spool-dried" data-id="${sp.id}">Sequei</button>`));
+  S.orders.filter(o => !o.closed).forEach(o => { const t = orderState(o);
+    t.fin.filter(f => f.printed && !f.complete).forEach(f => add('acabar', 'fin-' + o.id + f.it.id, `${f.it.desc}`, `${o.number} · ${clientName(o) || (o.stock ? 'stock' : '')} · ${f.nDone}/${f.n} passos`, `<button class="btn sm" data-act="edit-order" data-id="${o.id}">Abrir</button>`));
+    if (t.status === 'pronta' && o.stock && !o.stockIn) add('entregar', 'sin-' + o.id, `${o.number}: dar entrada no stock`, (o.items || []).map(i => `${i.qty} × ${esc(i.desc)}`).join(', '), `<button class="btn sm" data-act="stock-in" data-id="${o.id}">Dar entrada</button>`);
+    else if (t.status === 'pronta' && !o.stock) { const told = (o.notices || []).some(n => n.kind === 'pronta' || n.kind === 'enviada'); add('entregar', 'del-' + o.id, `${o.number} · ${clientName(o) || ''}`, `${told ? 'Cliente avisado · ' : ''}embalar e ${o.ship && o.ship.code ? 'enviar' : 'entregar'}${orderMoney(o).due > .004 ? ` · falta receber ${eur(orderMoney(o).due)}` : ''}`, told ? `<button class="btn sm" data-act="edit-order" data-id="${o.id}">Abrir</button>` : `<button class="btn sm" data-act="notify-order" data-id="${o.id}">Avisar</button>`); }
+    if (t.open && o.due && o.due <= addDaysStr(today(), 1) && !o.stock) add('prazos', 'due-' + o.id, `${o.number} · ${clientName(o) || ''}`, `${o.due < today() ? '<b class="neg-txt">atrasada</b>' : o.due === today() ? 'prazo hoje' : 'prazo amanhã'} · ${OSTATUS[t.status][0]} · ${t.done}/${t.total} peças`, `<button class="btn sm" data-act="edit-order" data-id="${o.id}">Abrir</button>`); });
+  S.quotes.filter(q => q.status === 'enviado' && quoteRemind(q).due).forEach(q => add('contactos', 'rq-' + q.id, `Orçamento ${q.number} · ${clientName(q) || ''}`, quoteRemind(q).text, `<button class="btn sm" data-act="remind-quote" data-id="${q.id}">Lembrar</button>`));
+  S.leads.filter(l => l.kind === 'empresa' && l.nextDate && l.nextDate <= today() && !['ganho', 'perdido'].includes(l.stage)).forEach(l => add('contactos', 'ld-' + l.id, `${l.company || l.name}`, `${STAGES[l.stage || 'a_contactar'][0]}${l.nextAction ? ' · ' + esc(l.nextAction) : ''}`, `<button class="btn sm" data-act="edit-lead" data-id="${l.id}">Abrir</button>`));
+  S.claims.filter(c => c.status !== 'resolvida').forEach(c => add('contactos', 'cl-' + c.id, `Reclamação ${c.number}`, `${esc(CKIND[c.kind] || '')} · ${esc(CACT[c.action] || '')}`, `<button class="btn sm" data-act="edit-claim" data-id="${c.id}">Abrir</button>`));
+  stockRows().filter(r => r.low).forEach(r => add('stock', 'low-' + r.p.id + r.vid, `Stock baixo: ${r.name}`, `${r.qty} em stock${r.prod ? ` + ${r.prod} em produção` : ''} · mínimo ${r.min}`, `<button class="btn sm" data-act="restock" data-id="${r.p.id}" data-v="${r.vid}" data-n="${r.need}">Repor ${r.need}</button>`));
+  const lead = +(settings().campLead ?? 30); upcomingCampaigns(lead).forEach(c => add('stock', 'camp-' + c.id + c.date, `Preparar: ${c.name} (${fmtDate(c.date)})`, (h => h.length ? 'No ano passado: ' + h.map(([k, q]) => `${q} × ${esc(k)}`).join(', ') : 'Fotografias, publicações e stock')(campaignHistory(c)), ''));
+  S.todos.filter(t => !t.done || t.doneAt === today()).forEach(t => T.push({sec:'minhas', key:'todo-' + t.id, todo:t, title:esc(t.text), sub:t.date && t.date !== today() ? (t.date < today() ? `<b class="neg-txt">desde ${fmtDate(t.date)}</b>` : fmtDate(t.date)) : '', btn:''}));
+  return T;
+}
+const HSEC = [['impressora', 'Nas impressoras agora'], ['lancar', 'Para lançar nas próximas 2 horas'], ['acabar', 'Acabamento e montagem'], ['entregar', 'Embalar e entregar'], ['prazos', 'Prazos de hoje e amanhã'], ['contactos', 'Contactos e reclamações'], ['stock', 'Stock e campanhas'], ['minhas', 'As minhas tarefas']];
+function vToday(){
+  const T = todayTasks(), done = doneSet(), left = T.filter(t => !(t.todo ? t.todo.done : done.has(t.key))).length;
+  const sec = ([k, l]) => { const ts = T.filter(t => t.sec === k); if (!ts.length && k !== 'minhas') return '';
+    return `<section class="panel"><div class="panel-h"><h2>${l}</h2><span class="muted">${ts.length}</span></div>${ts.length ? `<ul class="tasks-l">${ts.map(t => { const ok = t.todo ? t.todo.done : done.has(t.key); return `<li class="${ok ? 'done' : ''}"><button type="button" class="tick" data-act="${t.todo ? 'todo-tick' : 'hoje-tick'}" data-id="${t.todo ? t.todo.id : esc(t.key)}" aria-label="${ok ? 'Desmarcar' : 'Marcar como feito'}" aria-pressed="${ok}"></button><div class="txt">${t.title}${t.sub ? `<small>${t.sub}</small>` : ''}</div>${ok ? '' : t.btn}${t.todo ? `<button type="button" class="btn ghost sm" data-act="todo-del" data-id="${t.todo.id}" aria-label="Apagar">✕</button>` : ''}</li>`; }).join('')}</ul>` : ''}
+      ${k === 'minhas' ? `<form class="todo-add" data-act-form="todo"><input id="todo-text" placeholder="Nova tarefa (ex.: comprar caixas de envio)" autocomplete="off"><input id="todo-date" type="date" value="${today()}" aria-label="Data"><button type="button" class="btn sm" data-act="todo-add">Adicionar</button></form>` : ''}</section>`; };
+  return `<div class="head"><div><div class="eyebrow">${new Date().toLocaleDateString('pt-PT', {weekday:'long', day:'numeric', month:'long'})}</div><h1>Hoje</h1><p>${left ? `${left} tarefa${left === 1 ? '' : 's'} por fazer` : 'Tudo em dia.'}</p></div><div class="actions"><a class="btn" href="#oficina">Ecrã da oficina</a></div></div>
+    ${HSEC.map(sec).join('')}`;
+}
+
+/* ---------- ecrã da oficina (quiosque) ---------- */
+let kioskT = null, wakeLock = null;
+async function kioskWake(on){ try{ if (on && 'wakeLock' in navigator && !wakeLock){ wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); } if (!on && wakeLock){ await wakeLock.release(); wakeLock = null; } }catch(e){} }
+function vKiosk(){
+  clearInterval(kioskT); kioskT = setInterval(() => { if (current() === 'oficina') render(); else { clearInterval(kioskT); kioskWake(false); document.body.classList.remove('kiosk'); } }, 30000);
+  document.body.classList.add('kiosk'); kioskWake(true);
+  const now = new Date();
+  const cards = S.printers.map(pr => {
+    const run = S.plan.find(p => p.printerId === pr.id && p.status === 'a_imprimir');
+    const next = S.plan.filter(p => p.printerId === pr.id && p.status === 'planeada').sort((a, b) => a.start.localeCompare(b.start)).slice(0, 2);
+    let body;
+    if (run){ const s0 = new Date(run.start), e = planEnd(run), pct = Math.max(0, Math.min(100, (now - s0) / (e - s0) * 100)), left = (e - now) / 3600e3;
+      body = `<div class="k-run"><span class="k-lab">A imprimir</span><b>${esc(run.desc)}</b><div class="k-bar"><i style="width:${pct.toFixed(0)}%"></i></div><span class="${left <= 0 ? 'k-alert' : ''}">${left <= 0 ? 'Já deve ter terminado' : `Termina às ${fmtDT(localDT(e)).slice(-5)} · faltam ${hm(left)}`}</span></div>`; }
+    else body = `<div class="k-run idle"><span class="k-lab">${pr.status === 'parada' ? 'Parada' : 'Livre'}</span></div>`;
+    const nx = next.map(p => { const late = new Date(p.start) < now; const dry = filsOf(p).map(f => S.spools.find(x => x.id === (f.spoolId || String(f.mat || '').replace(/^s:/, '')))).filter(sp => sp && needsDry(sp)); const ps = printSummary(S.parts.find(x => x.id === p.partId));
+      return `<li class="${late ? 'late' : ''}"><b>${fmtDT(p.start).slice(-5)}${p.start.slice(0, 10) !== today() ? ' · ' + fmtDate(p.start.slice(0, 10)).slice(0, 5) : ''}</b> ${esc(p.desc)}${ps.text ? `<small>${esc(ps.text)}</small>` : ''}${dry.length ? `<small class="k-alert">Secar ${dry.map(sp => esc(sp.serial || sp.color)).join(', ')}</small>` : ''}</li>`; }).join('');
+    return `<article class="k-card"><h2>${esc(pr.name)}</h2>${body}${nx ? `<div class="k-next"><span class="k-lab">A seguir</span><ul>${nx}</ul></div>` : ''}</article>`;
+  }).join('');
+  const T = todayTasks(), fin = T.filter(t => t.sec === 'acabar').length, del = T.filter(t => t.sec === 'entregar').length, due = T.filter(t => t.sec === 'prazos').length;
+  return `<div class="kiosk-v"><header class="k-h"><div class="k-brand">${serraSvg('#F4B04A', 26)}<b>Serras<i>3D</i></b><span>Oficina</span></div><div class="k-clock">${now.toLocaleTimeString('pt-PT', {hour:'2-digit', minute:'2-digit'})}</div><div class="k-act"><button class="btn sm" data-act="kiosk-full">Ecrã inteiro</button><a class="btn sm" href="#hoje">Sair</a></div></header>
+    <div class="k-grid">${cards || '<p>Sem impressoras.</p>'}</div>
+    <footer class="k-f"><span><b>${fin}</b> para acabar</span><span><b>${del}</b> para embalar/entregar</span><span class="${due ? 'k-alert' : ''}"><b>${due}</b> com prazo hoje/amanhã</span><span class="muted">Atualiza sozinho a cada 30 s</span></footer></div>`;
+}
+
+/* ---------- notificações no telemóvel (Web Push) ---------- */
+const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const b64u = s => { const p = '='.repeat((4 - s.length % 4) % 4), b = atob((s + p).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from([...b].map(c => c.charCodeAt(0))); };
+async function pushSub(){ const reg = await navigator.serviceWorker.getRegistration(); return reg ? reg.pushManager.getSubscription() : null; }
+async function pushEnable(prefs){
+  if (!pushSupported()) throw new Error('Este navegador não suporta notificações. No iPhone, instale primeiro a app no ecrã principal (Partilhar → Adicionar ao ecrã principal) e abra-a a partir daí.');
+  const key = CFG.vapidPublicKey; if (!key) throw new Error('Falta a chave pública das notificações (config.js).');
+  const perm = await Notification.requestPermission(); if (perm !== 'granted') throw new Error('As notificações foram bloqueadas. Autorize-as nas definições do navegador para este site.');
+  const reg = await navigator.serviceWorker.ready;
+  let sub = await reg.pushManager.getSubscription(); if (!sub) sub = await reg.pushManager.subscribe({userVisibleOnly:true, applicationServerKey:b64u(key)});
+  const {error} = await sb.rpc('push_subscribe', {p_ws:WS, p_sub:sub.toJSON(), p_prefs:prefs}); if (error) throw error;
+}
+async function pushDisable(){ const sub = await pushSub(); if (sub){ await sb.rpc('push_unsubscribe', {p_endpoint:sub.endpoint}).catch(() => {}); await sub.unsubscribe().catch(() => {}); } }
+async function renderPushBox(){
+  const box = $('#push-box'); if (!box) return;
+  if (!pushSupported()){ box.innerHTML = '<p class="muted" style="margin:0">Este navegador não suporta notificações. No iPhone/iPad: instale a app no ecrã principal (Partilhar → Adicionar ao ecrã principal) e abra-a a partir do ícone.</p>'; return; }
+  let on = false, prefs = {print:true, accept:true, stock:true};
+  if (!(await navigator.serviceWorker.getRegistration().catch(() => null))){ box.innerHTML = '<p class="muted" style="margin:0">Abra a aplicação pelo endereço https://gestao.serras3d.pt (ou pela app instalada) para ativar as notificações.</p>'; return; }
+  try{ const sub = await pushSub(); if (sub){ const {data} = await sb.rpc('push_status', {p_endpoint:sub.endpoint}); on = !!(data && data.on); if (data && data.prefs) prefs = {...prefs, ...data.prefs}; } }catch(e){}
+  box.innerHTML = `<div class="row">${[['print', 'Impressão a terminar'], ['accept', 'Cliente aceitou um orçamento'], ['stock', 'Stock de artigos abaixo do mínimo']].map(([k, l]) => `<label class="check"><input type="checkbox" id="pu-${k}" ${prefs[k] !== false ? 'checked' : ''}> ${l}</label>`).join('')}</div>
+    <div class="actions" style="justify-content:flex-start">${on ? '<span class="pill ok">Ativas neste aparelho</span><button type="button" class="btn sm" data-act="push-on">Guardar escolhas</button><button type="button" class="btn sm" data-act="push-test">Enviar teste</button><button type="button" class="btn ghost sm" data-act="push-off">Desativar</button>' : '<button type="button" class="btn primary sm" data-act="push-on">Ativar neste aparelho</button>'}</div>`;
+}
 
 /* ---------- arrastar impressões planeadas no gráfico ---------- */
 (() => {
@@ -3813,6 +4357,35 @@ document.addEventListener('click', async e => {
         catch(e){ console.error(e); toast((e.message || String(e)) + ' Pode configurar a impressora ou usar o PDF.'); }
         finally{ b.disabled = false; b.textContent = 'Imprimir na térmica'; } break; }
       case 'new-fair': fairForm(); break;
+      case 'pos-order': posOrderDlg(); break;
+      case 'pos-extra': { const x = posExtras().find(y => y.id === b.dataset.id); if (x) cartAddExtra(x); break; }
+      case 'new-lead': leadForm(null, {kind:b.dataset.v || 'pessoa', source:b.dataset.v === 'empresa' ? 'Empresa' : 'Feira'}); break;
+      case 'edit-lead': leadForm(find('leads')); break;
+      case 'lead-client': { const l = find('leads'); if (!l) break; const c = await leadToClient(l); closeDlg(); toast(`${c.name} passou a cliente.`); render(); break; }
+      case 'lead-quote': { let l = find('leads'); if (!l) break; let cid = l.clientId; if (!cid || !S.clients.some(c => c.id === cid)) cid = (await leadToClient(l)).id; l = S.leads.find(x => x.id === l.id); if (l && l.stage === 'a_contactar') await put('leads', {...l, stage:'proposta'}); closeDlg(); quoteForm(null, {clientId:cid, corp:true, corpText:l ? l.interest || '' : ''}); break; }
+      case 'lead-optout': { const l = find('leads'); if (!l) break; await put('leads', {...l, optOut:!l.optOut, optOutAt:l.optOut ? '' : today()}); closeDlg(); toast(l.optOut ? 'Volta a receber mensagens.' : 'Registado: não volta a receber mensagens.'); render(); break; }
+      case 'broadcast': broadcastDlg(S.leads.filter(l => (l.kind || 'pessoa') === 'pessoa' && (!st.leadFair || l.fairId === st.leadFair))); break;
+      case 'bc-email': { const ls = broadcastDlg.list.filter(l => l.email); location.href = `mailto:?bcc=${encodeURIComponent(ls.map(l => l.email).join(','))}&subject=${encodeURIComponent('Novidades Serras3D')}&body=${encodeURIComponent(val('bc-msg'))}`; for (const l of ls) await put('leads', {...l, lastMsgAt:new Date().toISOString()}); break; }
+      case 'bc-copy': { try{ await navigator.clipboard.writeText(val('bc-msg')); toast('Mensagem copiada.'); }catch(e){} break; }
+      case 'bc-wa': { const l = S.leads.find(x => x.id === b.dataset.id); if (!l) break; const ph = String(l.phone).replace(/\D/g, ''); window.open(`https://wa.me/${ph.length === 9 ? '351' + ph : ph}?text=${encodeURIComponent(val('bc-msg'))}`, '_blank', 'noopener'); await put('leads', {...l, lastMsgAt:new Date().toISOString()}); b.textContent = 'Enviado ✓'; b.disabled = true; break; }
+      case 'consign-deliver': { const c = S.clients.find(x => x.id === b.dataset.id); if (c) consignDeliverDlg(c); break; }
+      case 'consign-settle': { const c = S.clients.find(x => x.id === b.dataset.id); if (c) consignSettleDlg(c); break; }
+      case 'new-claim': claimForm(null, ''); break;
+      case 'edit-claim': claimForm(find('claims')); break;
+      case 'order-claim': { const o = await orderForm.save(); claimForm(null, o.id); break; }
+      case 'claim-repair': await claimRepair(); break;
+      case 'spool-dried': { const sp = find('spools'); if (!sp) break; await put('spools', {...sp, driedAt:today()}); if ($('#dlg').open && $('#dlg').querySelector('[data-act="spool-dried"]')) closeDlg(); toast(`Bobine ${sp.serial || ''} marcada como seca hoje.`); render(); break; }
+      case 'hoje-tick': { const d = doneSet(), k = b.dataset.id; d.has(k) ? d.delete(k) : d.add(k); try{ localStorage.setItem(doneKey(), JSON.stringify([...d])); }catch(e){} render(); break; }
+      case 'todo-tick': { const t = find('todos'); if (t) await put('todos', {...t, done:!t.done, doneAt:t.done ? '' : today()}); render(); break; }
+      case 'todo-del': await del('todos', id); break;
+      case 'todo-add': { const t = val('todo-text').trim(); if (!t) break; await put('todos', {id:uid(), text:t, date:val('todo-date') || today(), done:false, createdAt:new Date().toISOString()}); render(); setTimeout(() => $('#todo-text') && $('#todo-text').focus(), 50); break; }
+      case 'kiosk-full': { try{ document.fullscreenElement ? await document.exitFullscreen() : await document.documentElement.requestFullscreen(); }catch(e){ toast('Este aparelho não permite ecrã inteiro.'); } break; }
+      case 'push-on': { b.disabled = true; try{ await pushEnable({print:$('#pu-print').checked, accept:$('#pu-accept').checked, stock:$('#pu-stock').checked}); toast('Notificações ativas neste aparelho.'); }catch(e){ toast(e.message || String(e)); } renderPushBox(); break; }
+      case 'push-off': { await pushDisable(); toast('Notificações desativadas neste aparelho.'); renderPushBox(); break; }
+      case 'push-test': { b.disabled = true; try{ const {data, error} = await sb.functions.invoke('push-notify', {body:{test:true, workspace:WS}}); if (error || (data && data.error)) throw new Error((data && data.error) || error.message); toast('Notificação de teste enviada.'); }catch(e){ toast('Não foi possível enviar: ' + (e.message || e)); } b.disabled = false; break; }
+      case 'use-ship': $('#q-ship').value = b.dataset.v; onInput && onInput(); break;
+      case 'add-px': { const w = document.createElement('div'); w.innerHTML = posExtrasEditor.row(); $('#px-list').append(w.firstElementChild); break; }
+      case 'add-sr': { const w = document.createElement('div'); w.innerHTML = shipRatesEditor.row(); $('#sr-list').append(w.firstElementChild); break; }
       case 'edit-fair': fairForm(find('fairs')); break;
       case 'cash-open': cashOpenDlg(); break;
       case 'cash-close': cashCloseDlg(); break;
@@ -3997,7 +4570,10 @@ document.addEventListener('submit', async e => {
     if (lib.some(m => !m.name)){ toast('Dê um nome a cada material da biblioteca.'); return; }
     if (new Set(lib.map(m => m.name.toUpperCase())).size < lib.length){ toast('Há dois materiais com o mesmo nome na biblioteca.'); return; }
     const mp = {...s.matPrices}; lib.forEach(m => { if (m.id === m.type) mp[m.type] = m.eurKg; });
-    try{ await putSettings({...s, company:val('s-company').trim() || 'Serras3D', docStyle:val('s-docstyle') || 'serras3d', remindDays:Math.max(1, Math.round(numv('s-remind') || 5)), minMargin:Math.max(0, Math.min(90, numv('s-minmargin'))), fixedCosts:readFixedCosts(), kwh:numv('s-kwh'), labor:numv('s-labor'), margin:numv('s-margin'), failure:numv('s-failure'), vat:numv('s-vat'), low:numv('s-low'), delivery:numv('s-delivery'), payAdj:Math.min(100, Math.max(0, numv('s-payadj'))), purgeG:numv('s-purge'), packs:readStock('sp'), shopOn:$('#s-shopon').checked, shopDays:[0,1,2,3,4,5,6].filter(d => $('#s-day-' + d).checked), shopStart:val('s-shopa') || '09:00', shopEnd:val('s-shopb') || '19:00', matPrices:mp, materials:lib, cNif:val('s-nif').trim(), cPhone:val('s-phone').trim(), cEmail:val('s-email').trim(), cWeb:val('s-web').trim(), cAddress:val('s-address').trim(), cIban:val('s-iban').trim(), pdfColor:val('s-color') || '#0A7470', cond:val('s-cond').trim(), logo:st.logo !== undefined ? st.logo : (s.logo || '')}); st.logo = undefined; toast('Definições guardadas.'); }catch(err){}
+    try{ await putSettings({...s, company:val('s-company').trim() || 'Serras3D', docStyle:val('s-docstyle') || 'serras3d', remindDays:Math.max(1, Math.round(numv('s-remind') || 5)), minMargin:Math.max(0, Math.min(90, numv('s-minmargin'))), fixedCosts:readFixedCosts(), posExtras:readPosExtras(), shipRates:readShipRates(), packG:numv('s-packg'),
+      dryMats:val('s-drymats').split(',').map(x => x.trim()).filter(Boolean), dryDays:Math.max(1, Math.round(numv('s-drydays') || 10)), campLead:Math.max(1, Math.round(numv('s-camplead') || 30)),
+      campOff:[...document.querySelectorAll('[data-camp]')].filter(i => !i.checked).map(i => i.dataset.camp),
+      campaigns:val('s-camps').split('\n').map(l => /^\s*(\d{1,2})\/(\d{1,2})\s+(.+)$/.exec(l)).filter(Boolean).map(m => ({md:`${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`, name:m[3].trim()})), kwh:numv('s-kwh'), labor:numv('s-labor'), margin:numv('s-margin'), failure:numv('s-failure'), vat:numv('s-vat'), low:numv('s-low'), delivery:numv('s-delivery'), payAdj:Math.min(100, Math.max(0, numv('s-payadj'))), purgeG:numv('s-purge'), packs:readStock('sp'), shopOn:$('#s-shopon').checked, shopDays:[0,1,2,3,4,5,6].filter(d => $('#s-day-' + d).checked), shopStart:val('s-shopa') || '09:00', shopEnd:val('s-shopb') || '19:00', matPrices:mp, materials:lib, cNif:val('s-nif').trim(), cPhone:val('s-phone').trim(), cEmail:val('s-email').trim(), cWeb:val('s-web').trim(), cAddress:val('s-address').trim(), cIban:val('s-iban').trim(), pdfColor:val('s-color') || '#0A7470', cond:val('s-cond').trim(), logo:st.logo !== undefined ? st.logo : (s.logo || '')}); st.logo = undefined; toast('Definições guardadas.'); }catch(err){}
   }
 });
 document.addEventListener('input', e => {

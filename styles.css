@@ -566,3 +566,53 @@ body.pub-mode{background:var(--bg);background-image:none}
 .pos-cash{display:flex;gap:10px;align-items:center;justify-content:flex-end;flex-wrap:wrap;font-size:.88rem;padding-bottom:4px}
 .month-res{max-width:520px}
 @media (max-width:860px){.pos-top{grid-template-columns:1fr 1fr}.pos-cash{grid-column:1/-1;justify-content:space-between}.pos-code-f{grid-column:1/-1}}
+/* v24 */
+.cart-order{width:100%;margin-top:8px}
+.pos-extras{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.pos-more{display:flex;justify-content:flex-end;margin-top:6px}
+.tabs{margin-bottom:12px}
+details.corp,details.mlic,details.pset{border:1px solid var(--line);border-radius:10px;padding:8px 12px}
+details.corp>summary,details.mlic>summary,details.pset>summary{cursor:pointer;font-weight:600;font-size:.9rem}
+details.corp[open],details.mlic[open],details.pset[open]{display:flex;flex-direction:column;gap:10px}
+.pinfo{display:flex;flex-direction:column;gap:2px;padding:10px 12px;border-radius:10px;background:var(--accent-soft);font-size:.88rem}
+.pinfo small{color:var(--muted)}
+.pub-corp .pc-row{display:flex;gap:14px;align-items:center}
+.pub-corp img{max-width:120px;max-height:70px;object-fit:contain}
+.pub-tiers{width:100%;border-collapse:collapse;font-size:.92rem}
+.pub-tiers th,.pub-tiers td{text-align:left;padding:6px 4px;border-bottom:1px solid var(--line)}
+/* hoje */
+.tasks-l{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
+.tasks-l li{display:flex;gap:12px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}
+.tasks-l li:last-child{border-bottom:0}
+.tasks-l .txt{flex:1;min-width:0}.tasks-l .txt small{display:block;color:var(--muted);font-size:.8rem}
+.tasks-l li.done .txt{opacity:.5;text-decoration:line-through}
+.tick{width:26px;height:26px;flex-shrink:0;border-radius:50%;border:2px solid var(--line);background:var(--surface);cursor:pointer;position:relative}
+.tick[aria-pressed="true"]{background:var(--ok);border-color:var(--ok)}
+.tick[aria-pressed="true"]::after{content:'';position:absolute;left:8px;top:4px;width:6px;height:11px;border:solid #fff;border-width:0 2px 2px 0;transform:rotate(45deg)}
+.todo-add{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}.todo-add #todo-text{flex:1;min-width:180px}.todo-add #todo-date{max-width:160px}
+/* ecrã da oficina */
+body.kiosk .side,body.kiosk aside.side,body.kiosk #sidebar,body.kiosk nav#nav,body.kiosk .sidebar{display:none!important}
+body.kiosk{background:#0b0c0f}
+body.kiosk #view{max-width:none;padding:16px}
+.kiosk-v{color:#f3f1ec;display:flex;flex-direction:column;gap:16px;min-height:calc(100vh - 32px)}
+.k-h{display:flex;align-items:center;justify-content:space-between;gap:16px}
+.k-brand{display:flex;align-items:center;gap:10px}.k-brand b{font-family:'Space Grotesk',Inter,sans-serif;font-size:1.5rem}.k-brand b i{font-style:normal;color:#F4B04A}.k-brand span{color:#9a958c;font-size:1rem;margin-left:6px}
+.k-clock{font-family:'Space Grotesk',Inter,sans-serif;font-size:2.4rem;font-weight:600;font-variant-numeric:tabular-nums}
+.k-act{display:flex;gap:8px}
+.k-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;flex:1}
+.k-card{background:#16181d;border:1px solid #2a2d35;border-radius:16px;padding:18px;display:flex;flex-direction:column;gap:14px}
+.k-card h2{margin:0;font-size:1.4rem;color:#f3f1ec}
+.k-lab{display:block;text-transform:uppercase;letter-spacing:.08em;font-size:.75rem;color:#9a958c;margin-bottom:4px}
+.k-run b{display:block;font-size:1.5rem;line-height:1.2;margin-bottom:10px}
+.k-run.idle .k-lab{font-size:1.3rem;color:#6f6a62;letter-spacing:0;text-transform:none}
+.k-bar{height:14px;border-radius:7px;background:#2a2d35;overflow:hidden;margin-bottom:8px}.k-bar i{display:block;height:100%;background:#F4B04A;border-radius:7px}
+.k-next ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px;font-size:1.05rem}
+.k-next li small{display:block;color:#9a958c;font-size:.85rem}
+.k-next li.late b{color:#ff8a7a}
+.k-alert{color:#ff8a7a!important;font-weight:600}
+.k-f{display:flex;gap:24px;flex-wrap:wrap;font-size:1.1rem;color:#c9c5bc;border-top:1px solid #2a2d35;padding-top:12px}.k-f b{color:#f3f1ec;font-size:1.4rem}
+body.kiosk .app{grid-template-columns:1fr}
+body.kiosk main{background:#0b0c0f}
+body.kiosk .wrap{max-width:none!important;padding:16px!important}
+body.kiosk .banner{display:none}
+.kiosk-v .btn{background:#2a2d35;color:#f3f1ec;border-color:#3a3e48}

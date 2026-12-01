@@ -250,3 +250,11 @@ begin
   return jsonb_build_object('snap', d->'share'->'snap');
 end $$;
 grant execute on function public.order_public(text) to anon, authenticated;
+
+-- ---------------------------------------------------------------
+-- Notificações (Web Push), 01/12/2026: tabelas private.push_subs e private.push_sent,
+-- chaves VAPID no Vault (vapid_public / vapid_private), RPCs push_subscribe, push_unsubscribe, push_status (utilizadores)
+-- e push_keys, push_drop, push_user_subs, push_collect (só service_role). Função Edge: supabase/functions/push-notify.
+-- pg_cron "notificacoes" chama a função a cada 5 minutos (cabeçalho x-cron-secret = backup_cron_secret).
+-- Ver a migração "push_notifications".
+-- ---------------------------------------------------------------

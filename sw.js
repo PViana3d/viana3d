@@ -44,3 +44,20 @@ self.addEventListener('fetch', e => {
   }
   e.respondWith(caches.match(req).then(hit => hit || fetch(req)));
 });
+
+// notificações (Web Push): mostrar e abrir a app no sítio certo
+self.addEventListener('push', e => {
+  let d = {}; try { d = e.data ? e.data.json() : {}; } catch (_) { d = {title: 'Serras3D', body: e.data ? e.data.text() : ''}; }
+  e.waitUntil(self.registration.showNotification(d.title || 'Serras3D · Gestão', {
+    body: d.body || '', tag: d.tag || undefined, renotify: !!d.tag, icon: 'icons/icon-192.png', badge: 'icons/favicon-32.png', data: {url: d.url || '#painel'}
+  }));
+});
+self.addEventListener('notificationclick', e => {
+  e.notification.close();
+  const url = new URL('./' + (e.notification.data && e.notification.data.url || '#painel').replace(/^\.?\/?/, ''), self.registration.scope).href;
+  e.waitUntil((async () => {
+    const list = await self.clients.matchAll({type: 'window', includeUncontrolled: true});
+    for (const c of list) { if (c.url.startsWith(self.registration.scope)) { await c.focus(); c.navigate(url).catch(() => {}); return; } }
+    await self.clients.openWindow(url);
+  })());
+});

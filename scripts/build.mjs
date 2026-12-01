@@ -29,7 +29,7 @@ for (const [name, src] of Object.entries(vendor)) {
 
 const url = process.env.SUPABASE_URL, key = process.env.SUPABASE_ANON_KEY;
 if (url && key) {
-  writeFileSync(`${out}/config.js`, `window.APP_CONFIG = ${JSON.stringify({supabaseUrl: url, supabaseAnonKey: key}, null, 2)};\n`);
+  writeFileSync(`${out}/config.js`, `window.APP_CONFIG = ${JSON.stringify({supabaseUrl: url, supabaseAnonKey: key, vapidPublicKey: process.env.VAPID_PUBLIC_KEY || 'BGJY1KXyFiISfJBUXgCYKrS-idU0cqp31hozGJBlxBG6WDjdJjSYgMcTGa8rrxhjMjtFB6sWGQPZYQNnyG8wWtA'}, null, 2)};\n`);
   console.log('config.js gerado a partir das variáveis do GitHub.');
 }
 writeFileSync(`${out}/.nojekyll`, '');
