@@ -21,8 +21,8 @@ const DEF = {company:'Serras3D', docStyle:'serras3d', remindDays:5, kwh:0.16, la
   matPrices:{PLA:20, PETG:22, ABS:22, ASA:28, TPU:30, Resina:35},
   cNif:'', cAddress:'', cPhone:'', cEmail:'', cWeb:'', cIban:'', logo:'', pdfColor:'#B26A12',
   cond:'Preços em euros, com IVA incluído.'};
-const COLS = ['spools','printers','maint','jobs','quotes','clients','parts','orders','plan','purchases','stock','fstock','sales'];
-const S = {spools:[], printers:[], maint:[], jobs:[], quotes:[], clients:[], parts:[], orders:[], plan:[], purchases:[], stock:[], fstock:[], sales:[], settings:cp(DEF)};
+const COLS = ['spools','printers','maint','jobs','quotes','clients','parts','orders','plan','purchases','stock','fstock','sales','fairs','cash'];
+const S = {spools:[], printers:[], maint:[], jobs:[], quotes:[], clients:[], parts:[], orders:[], plan:[], purchases:[], stock:[], fstock:[], sales:[], fairs:[], cash:[], settings:cp(DEF)};
 const QSTATUS = {rascunho:['Rascunho',''], enviado:['Enviado','info'], aceite:['Aceite','ok'], recusado:['Recusado','bad']};
 const DEFAULT_TASKS = [['Limpeza da base e bico', 50, 'h'], ['Lubrificação dos eixos', 200, 'h'], ['Verificar tensão das correias', 300, 'h'], ['Troca de bico', 500, 'hd', 180], ['Limpeza geral e aperto de parafusos', 30, 'd']];
 
@@ -51,17 +51,45 @@ function dbErr(error){
   else toast('Não foi possível guardar: ' + msg);
   throw error || new Error('save');
 }
+/* fila de envio: vendas, movimentos de stock e caixas podem ser gravados sem rede (feiras) e enviados depois */
+const OFFLINE_OK = ['sales', 'fstock', 'cash'];
+const outKey = () => `g3d-outbox-${WS}`;
+const outbox = () => { try{ return JSON.parse(localStorage.getItem(outKey()) || '[]'); }catch(e){ return []; } };
+const saveOutbox = a => { try{ localStorage.setItem(outKey(), JSON.stringify(a)); }catch(e){} };
+const netErr = e => !navigator.onLine || /fetch|network|load failed|timeout/i.test(String(e && (e.message || e.code) || ''));
+function queue(op, col, id, data){ const a = outbox().filter(x => !(x.col === col && x.id === id)); a.push({op, col, id, data, at:new Date().toISOString()}); saveOutbox(a); renderNav(); }
+let flushing = null;
+function flushOutbox(){
+  if (flushing) return flushing;
+  flushing = (async () => {
+    let a = outbox(), sent = 0;
+    while (a.length){
+      const x = a[0];
+      const {error} = x.op === 'del' ? await sb.from('docs').delete().match({workspace_id:WS, collection:x.col, id:x.id}) : await sb.from('docs').upsert({workspace_id:WS, collection:x.col, id:x.id, data:x.data});
+      if (error){ if (netErr(error)) break; console.error(error); }
+      a.shift(); saveOutbox(a); sent++;
+    }
+    if (sent){ toast(`${sent} registo${sent === 1 ? '' : 's'} guardado${sent === 1 ? '' : 's'} sem rede ${sent === 1 ? 'foi enviado' : 'foram enviados'}.`); renderNav(); }
+    return sent;
+  })().finally(() => { flushing = null; });
+  return flushing;
+}
+setInterval(() => { if (WS && outbox().length && navigator.onLine) flushOutbox().catch(() => {}); }, 30000);
 async function put(col, obj){
   obj = cp(obj);
   if (col === 'spools' && !obj.serial) obj.serial = nextSerial();
   applyRow(col, obj.id, obj); saveCache(); scheduleRender();
-  const {error} = await sb.from('docs').upsert({workspace_id:WS, collection:col, id:obj.id, data:obj});
-  if (error){ await refetch(); dbErr(error); }
+  if (OFFLINE_OK.includes(col) && (!online || !navigator.onLine)){ queue('put', col, obj.id, obj); return; }
+  let error; try{ ({error} = await sb.from('docs').upsert({workspace_id:WS, collection:col, id:obj.id, data:obj})); }catch(e){ error = e; }
+  if (error && OFFLINE_OK.includes(col) && netErr(error)){ queue('put', col, obj.id, obj); return; }
+  if (error){ await refetch().catch(() => {}); dbErr(error); }
 }
 async function del(col, id){
   applyRow(col, id, null); saveCache(); scheduleRender();
-  const {error} = await sb.from('docs').delete().match({workspace_id:WS, collection:col, id});
-  if (error){ await refetch(); dbErr(error); }
+  if (OFFLINE_OK.includes(col) && (!online || !navigator.onLine)){ queue('del', col, id, null); return; }
+  let error; try{ ({error} = await sb.from('docs').delete().match({workspace_id:WS, collection:col, id})); }catch(e){ error = e; }
+  if (error && OFFLINE_OK.includes(col) && netErr(error)){ queue('del', col, id, null); return; }
+  if (error){ await refetch().catch(() => {}); dbErr(error); }
 }
 /* número de série das bobines: B0001, B0002… nunca se repete (o maior já usado fica nas definições) */
 let serialMax = 0;
@@ -96,7 +124,9 @@ async function refetch(){
     });
     if (data.length < 1000) break;
   }
-  Object.assign(S, fresh); saveCache();
+  Object.assign(S, fresh);
+  outbox().forEach(x => applyRow(x.col, x.id, x.op === 'del' ? null : x.data));
+  saveCache();
 }
 function subscribe(){
   if (channel) sb.removeChannel(channel);
@@ -302,6 +332,7 @@ async function runSession(){
     WS = data.workspace_id; ROLE = data.role || 'membro';
     localStorage.setItem('g3d-ws-' + ME.id, WS);
     if (!loaded) loadCache();
+    online = true; await flushOutbox().catch(() => {});
     await refetch(); loaded = true; subscribe(); render(); setTimeout(assignSerials, 500); setTimeout(autoOrders, 800); syncOrderShares();
   }catch(err){
     if (loaded){ online = false; render(); toast('Sem ligação: a mostrar os dados guardados neste aparelho.'); }
@@ -359,7 +390,7 @@ function canShareFile(file){ try{ return !!(navigator.canShare && navigator.canS
 
 async function init(){
   window.addEventListener('hashchange', render);
-  window.addEventListener('online', () => { online = true; if (WS) refetch().then(render).catch(() => {}); render(); });
+  window.addEventListener('online', () => { online = true; if (WS) flushOutbox().catch(() => {}).then(() => refetch()).then(render).catch(() => {}); render(); });
   window.addEventListener('offline', () => { online = false; render(); });
   if (!CFG.supabaseUrl || !CFG.supabaseAnonKey || !window.supabase){
     $('#auth').hidden = false; $('#app').hidden = true;
@@ -620,6 +651,7 @@ function alerts(){
     if (age === null || age > 7) out.push({cls:age === null || age > 14 ? 'warn' : 'info', title:'Cópia de segurança dos dados', sub:age === null ? 'Ainda não descarregou nenhuma cópia' : `A última cópia foi há ${age} dias`, href:'#definicoes'});
   }
   S.purchases.filter(p => p.status !== 'recebida' && p.date && p.date <= addDaysStr(today(), -7)).forEach(p => out.push({cls:'info', title:`Compra ${p.number} por receber`, sub:`${p.supplier || 'Sem fornecedor'} · encomendada a ${fmtDate(p.date)}`, href:'#compras'}));
+  lowMargins().forEach(x => out.push({cls:'warn', title:`Margem baixa: ${x.p.name} (${num(x.m, 0)}%)`, sub:`Custo ${eur(x.cost)}${x.rose > .01 ? ` (subiu ${eur(x.rose)})` : ''} · preço ${eur(x.p.fixedPrice)} · sugerido ${eur(x.sugg)} para ficar acima de ${num(x.min)}%`, href:'#pecas', act:'fix-price', id:x.p.id, btn:`Usar ${eur(x.sugg)}`}));
   stockRows().filter(r => r.low).forEach(r => out.push({cls:'warn', title:`Stock baixo: ${r.name}`, sub:`${r.qty} em stock${r.prod ? ` + ${r.prod} em produção` : ''} · mínimo ${r.min}`, href:'#stock', act:'restock', id:r.p.id, btn:`Repor ${r.need}`, extra:`data-v="${r.vid}" data-n="${r.need}"`}));
   stockOrders().filter(o => orderState(o).status === 'pronta').forEach(o => out.push({cls:'info', title:`${o.number} pronta: dar entrada no stock`, sub:(o.items || []).map(i => `${i.qty} × ${i.desc}`).join(', '), href:'#stock', act:'stock-in', id:o.id, btn:'Dar entrada'}));
   S.orders.filter(o => !o.stock && !o.closed && orderState(o).status === 'pronta' && !(o.notices || []).some(n => n.kind === 'pronta' || n.kind === 'enviada')).forEach(o => out.push({cls:'info', title:`Encomenda ${o.number} pronta · ${clientName(o) || 'sem cliente'}`, sub:'Ainda não avisou o cliente.', href:'#encomendas', act:'notify-order', id:o.id, btn:'Avisar'}));
@@ -642,17 +674,18 @@ const ICONS = {
   pecas:'<path d="M12 2 3 7v10l9 5 9-5V7z"/><path d="M3 7l9 5 9-5M12 12v10"/>',
   clientes:'<circle cx="9" cy="8" r="4"/><path d="M2 21c0-4 3-6 7-6s7 2 7 6M16 4a4 4 0 0 1 0 8M22 21c0-3-2-5-4-5.6"/>',
   venda:'<path d="M4 4h16v4H4zM5 8v12h14V8M9 12h6"/>',
+  feiras:'<path d="M3 10h18l-2-6H5zM4 10v10h16V10M9 20v-5h6v5"/><path d="M3 10c0 1.7 1.3 3 3 3s3-1.3 3-3c0 1.7 1.3 3 3 3s3-1.3 3-3c0 1.7 1.3 3 3 3s3-1.3 3-3"/>',
   stock:'<path d="M3 21V9l9-6 9 6v12"/><path d="M7 21v-6h10v6M7 18h10"/>',
   definicoes:'<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/>'
 };
-const VIEWS = [['painel','Painel'],['orcamentos','Orçamentos'],['encomendas','Encomendas'],['venda','Venda rápida'],['producao','Produção'],['pecas','Peças'],['stock','Artigos prontos'],['clientes','Clientes'],['bobines','Bobines'],['compras','Compras'],['manutencao','Impressoras'],['relatorios','Relatórios'],['definicoes','Definições']];
+const VIEWS = [['painel','Painel'],['orcamentos','Orçamentos'],['encomendas','Encomendas'],['venda','Venda rápida'],['feiras','Feiras'],['producao','Produção'],['pecas','Peças'],['stock','Artigos prontos'],['clientes','Clientes'],['bobines','Bobines'],['compras','Compras'],['manutencao','Impressoras'],['relatorios','Relatórios'],['definicoes','Definições']];
 const current = () => { const h = location.hash.slice(1); return VIEWS.some(v => v[0] === h) ? h : 'painel'; };
 
 function renderNav(){
   const v = current(), a = loaded ? alerts() : [];
   const cnt = {bobines: a.filter(x => x.href === '#bobines').length, manutencao: a.filter(x => x.href === '#manutencao').length, encomendas: a.filter(x => x.href === '#encomendas' && x.cls !== 'info').length, producao: a.filter(x => x.href === '#producao').length, stock: a.filter(x => x.href === '#stock' && x.cls !== 'info').length, compras: a.filter(x => x.href === '#compras' && x.cls !== 'info').length, definicoes: a.filter(x => x.href === '#definicoes' && x.cls !== 'info').length};
   $('#nav').innerHTML = VIEWS.map(([k, l]) => `<a href="#${k}" ${k === v ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICONS[k]}</svg>${l}${cnt[k] ? `<span class="count">${cnt[k]}</span>` : ''}</a>`).join('');
-  $('#storeNote').innerHTML = ME ? `<span class="who">${esc(ME.email)}</span><span class="conn ${online ? 'on' : 'off'}">${online ? 'Ligado' : 'Sem ligação'}</span><button type="button" class="linkbtn2" data-act="logout">Terminar sessão</button>` : '';
+  $('#storeNote').innerHTML = ME ? `<span class="who">${esc(ME.email)}</span><span class="conn ${online ? 'on' : 'off'}">${online ? 'Ligado' : 'Sem ligação'}</span>${(n => n ? `<span class="conn off">${n} por enviar</span>` : '')(WS ? outbox().length : 0)}<button type="button" class="linkbtn2" data-act="logout">Terminar sessão</button>` : '';
 }
 
 function render(){
@@ -664,8 +697,8 @@ function render(){
   const dl = /^#bobine=(.+)$/.exec(location.hash);
   if (dl){ history.replaceState(null, '', '#bobines'); renderNav(); const sp = S.spools.find(x => x.id === decodeURIComponent(dl[1])); setTimeout(() => sp ? spoolDlg(sp) : toast('Esta bobine já não existe.'), 0); }
   const v = current();
-  const html = ({painel:vPainel, orcamentos:vQuotes, encomendas:vOrders, venda:vSale, stock:vStock, producao:vProduction, pecas:vParts, clientes:vClients, bobines:vSpools, compras:vPurchases, manutencao:vPrinters, relatorios:vReports, definicoes:vSettings})[v]();
-  const banner = online ? '' : '<div class="banner">Sem ligação à internet. Está a ver os dados guardados neste aparelho; as alterações só são possíveis com ligação.</div>';
+  const html = ({painel:vPainel, orcamentos:vQuotes, encomendas:vOrders, venda:vSale, feiras:vFairs, stock:vStock, producao:vProduction, pecas:vParts, clientes:vClients, bobines:vSpools, compras:vPurchases, manutencao:vPrinters, relatorios:vReports, definicoes:vSettings})[v]();
+  const banner = online ? '' : v === 'venda' ? '<div class="banner">Sem ligação à internet. Pode continuar a vender: as vendas e o fecho de caixa ficam guardados neste aparelho e são enviados quando voltar a haver rede.</div>' : '<div class="banner">Sem ligação à internet. Está a ver os dados guardados neste aparelho; as alterações só são possíveis com ligação (exceto a venda rápida).</div>';
   $('#view').innerHTML = banner + html;
   if (v === 'definicoes') renderTeam();
 }
@@ -688,7 +721,7 @@ function vPainel(){
   const accepted = S.quotes.filter(q => q.status === 'aceite' && monthOf(q.date) === m).reduce((x, q) => x + calcQuote(q).total, 0);
   const recent = [...S.jobs].sort((x, y) => (y.date || '').localeCompare(x.date || '')).slice(0, 6);
   const noData = !S.spools.length && !S.printers.length && !S.jobs.length && !S.quotes.length;
-  return `<div class="head"><div><div class="eyebrow">${esc(monthName)}</div><h1>Painel</h1><p>Orçamentos aceites este mês: <b class="num">${eur(accepted)}</b> · por receber: <b class="num">${eur(S.orders.filter(o => orderState(o).status !== 'cancelada').reduce((x, o) => x + orderMoney(o).due, 0))}</b></p></div>
+  return `<div class="head"><div><div class="eyebrow">${esc(monthName)}</div><h1>Painel</h1><p>Orçamentos aceites este mês: <b class="num">${eur(accepted)}</b> · por receber: <b class="num">${eur(S.orders.filter(o => orderState(o).status !== 'cancelada').reduce((x, o) => x + orderMoney(o).due, 0))}</b>${(r => (settings().fixedCosts || []).length || r.nSales ? ` · resultado do mês: <b class="num ${r.net < 0 ? 'neg-txt' : ''}">${eur(r.net)}</b>` : '')(monthResult(today().slice(0, 7)))}</p></div>
     <div class="actions"><button class="btn" data-act="new-job">Registar impressão</button><button class="btn primary" data-act="new-quote">Novo orçamento</button></div></div>
     ${noData ? `<div class="empty"><b>Ainda não há dados.</b><span>Comece por adicionar as suas impressoras e bobines; depois registe impressões e crie orçamentos.</span><div class="actions"><button class="btn" data-act="new-printer">Adicionar impressora</button><button class="btn" data-act="new-spool">Adicionar bobine</button><button class="btn ghost" data-act="sample">Carregar dados de exemplo</button></div></div>` : ''}
     ${kpiRow(s)}
@@ -784,6 +817,7 @@ function vReports(){
       ${jobs.map(j => `<tr><td>${fmtDate(j.date)}</td><td>${esc(j.name)}${j.notes ? `<br><small class="muted">${esc(j.notes)}</small>` : ''}</td><td>${esc(clientName(j) || '—')}</td><td>${esc(pn(j.printerId))}</td><td>${usesOf(j).map(u => `<span class="usel">${swatch(spoolHex(u.spoolId))}${esc(sn(u.spoolId) || 'Sem bobine')}${usesOf(j).length > 1 ? ` <small class="muted num">${num(u.grams)} g</small>` : ''}</span>`).join('') || '—'}</td><td class="r num">${num(sumG(usesOf(j)))}</td><td class="r num">${hm(j.hours)}</td><td><span class="pill ${j.result === 'sucesso' ? 'ok' : 'bad'}">${j.result === 'sucesso' ? 'Sucesso' : 'Falha'}</span>${j.result === 'falha' && j.reason ? `<br><small class="muted">${esc(j.reason)}</small>` : ''}</td><td class="r" style="white-space:nowrap"><button class="btn ghost sm" data-act="edit-job" data-id="${j.id}">Editar</button><button class="btn ghost sm danger" data-act="del" data-col="jobs" data-id="${j.id}">Eliminar</button></td></tr>`).join('')}
     </tbody></table></div>` : '<div class="empty">Sem impressões registadas neste período.<button class="btn" data-act="new-job">Registar impressão</button></div>'}
     ${profitTable(st.month)}
+    ${monthResultPanel(st.month)}
     ${profitByPanels()}
     ${salesPanel()}`;
 }
@@ -809,9 +843,13 @@ function vSettings(){
       <div class="field"><label for="s-vat">Taxa de IVA por omissão (%)</label><input id="s-vat" type="number" step="1" min="0" value="${s.vat}"></div>
       <div class="field"><label for="s-low">Alerta de stock baixo (g)</label><input id="s-low" type="number" step="10" min="0" value="${s.low}"></div>
       <div class="field"><label for="s-delivery">Prazo de entrega por defeito (dias úteis)</label><input id="s-delivery" type="number" step="1" min="0" value="${s.delivery}"></div>
+      <div class="field"><label for="s-minmargin">Margem mínima dos artigos de preço fixo (%)</label><input id="s-minmargin" type="number" step="1" min="0" max="90" value="${s.minMargin ?? 25}"><span class="hint">Sobre o preço sem IVA. Abaixo disto, o Painel avisa e sugere um preço novo.</span></div>
       <div class="field"><label for="s-remind">Lembrar orçamentos sem resposta após (dias)</label><input id="s-remind" type="number" step="1" min="1" value="${s.remindDays ?? 5}"></div>
       <div class="field"><label for="s-payadj">Pagamento na adjudicação por defeito (%)</label><input id="s-payadj" type="number" step="1" min="0" max="100" value="${s.payAdj}"><span class="hint">O resto paga-se na entrega.</span></div>
     </div>
+    <h2>Custos fixos</h2>
+    <p class="muted" style="margin:0">Despesas que existem mesmo sem vendas (renda, eletricidade base, internet, programas, seguros, contabilidade, quotas). Entram no "Resultado do mês" dos Relatórios.</p>
+    ${fixedCostsEditor(s.fixedCosts)}
     <h2>Multicor e embalagem</h2>
     <div class="row"><div class="field"><label for="s-purge">Purga por troca de cor (g)</label><input id="s-purge" type="number" step="0.1" min="0" value="${s.purgeG}"><span class="hint">Valor por defeito nas peças novas com várias cores.</span></div></div>
     <div class="field"><label>Embalagem por defeito em cada encomenda</label>${stockEditor('sp', s.packs || [])}<span class="hint">Copiada para cada encomenda nova; é descontada do stock na entrega.</span></div>
@@ -855,7 +893,7 @@ function vSettings(){
 
 function artListRow(p){
   const e = expandArt(p), t = artTotals(e), n = e.comps.reduce((a, c) => a + c.qty, 0), sm = stepsMin(e) + e.comps.reduce((a, c) => a + (stepsMin(c) + (+c.laborH || 0) * 60) * c.qty, 0);
-  return `<tr class="click" data-act="edit-part" data-id="${p.id}" tabindex="0"><td style="width:52px">${thumbImg(p.thumb)}</td><td><b>${esc(p.name)}</b> <span class="pill info">Artigo</span>${(p.files || []).length ? ` <span class="pill" title="${esc(p.files.map(f => f.name).join(', '))}">${p.files.length} ficheiro${p.files.length > 1 ? 's' : ''}</span>` : ''}${p.ref ? `<br><small class="muted mono">${esc(p.ref)}</small>` : ''}<br><small class="muted">${esc(compsText(e))}${(p.mats || []).length ? ' · ' + esc(stockText(p.mats)) : ''}</small></td><td>${esc(clientName(p) || 'Geral')}</td><td>${n} peça${n === 1 ? '' : 's'}</td><td class="r num">${num(t.g, 1)} g</td><td class="r num">${hm(t.h)}</td><td class="r num">${sm ? sm + ' min' : '—'}</td><td class="r num"><b>${eur(partPrice(p))}</b>${hasFixed(p) ? '<br><small class="muted">fixo</small>' : ''}</td>
+  return `<tr class="click" data-act="edit-part" data-id="${p.id}" tabindex="0"><td style="width:52px">${thumbImg(p.thumb)}</td><td><b>${esc(p.name)}</b> <span class="pill info">Artigo</span>${(x => x && x.low ? ` <span class="pill warn" title="Abaixo da margem mínima de ${num(x.min)}%">margem ${num(x.m, 0)}%</span>` : '')(artMargin(p))}${p.sku ? ` <span class="muted mono" style="font-size:.75rem">${esc(p.sku)}</span>` : ''}${(p.files || []).length ? ` <span class="pill" title="${esc(p.files.map(f => f.name).join(', '))}">${p.files.length} ficheiro${p.files.length > 1 ? 's' : ''}</span>` : ''}${p.ref ? `<br><small class="muted mono">${esc(p.ref)}</small>` : ''}<br><small class="muted">${esc(compsText(e))}${(p.mats || []).length ? ' · ' + esc(stockText(p.mats)) : ''}</small></td><td>${esc(clientName(p) || 'Geral')}</td><td>${n} peça${n === 1 ? '' : 's'}</td><td class="r num">${num(t.g, 1)} g</td><td class="r num">${hm(t.h)}</td><td class="r num">${sm ? sm + ' min' : '—'}</td><td class="r num"><b>${eur(partPrice(p))}</b>${hasFixed(p) ? '<br><small class="muted">fixo</small>' : ''}</td>
     <td class="r" style="white-space:nowrap"><button class="btn ghost sm" data-act="quote-part" data-id="${p.id}">Orçamentar</button><button class="btn ghost sm danger" data-act="del" data-col="parts" data-id="${p.id}">Eliminar</button></td></tr>`;
 }
 function vParts(){
@@ -2961,6 +2999,8 @@ function partCalc(p){
   const l = calcQuote({priceRef:'lib', vatMode:'incl', printerId:(S.printers[0] || {}).id, failure:settings().failure, margin:settings().margin, laborRate:settings().labor, items:[{...p, price:null, qty:1, disc:0}]}).lines[0];
   return {cost:l.unitCost, price:l.unitPrice, rate:l.vatRate};
 }
+// custo de produção de uma unidade (artigo: soma das peças, materiais, passos e outros custos)
+const unitCostOf = p => partCalc(isArt(p) ? {...expandArt(p), fixedPrice:null} : {...p, price:null}).cost;
 // lucro de um preço com IVA: tira o IVA e o custo
 const profitOf = (priceIncl, cost, rate) => priceIncl / (1 + (+rate || 0) / 100) - cost;
 function partForm(p, opts = {}){
@@ -3045,6 +3085,7 @@ function artigoForm(p, opts = {}){
     if (!n.comps.length && !n.mats.length){ toast('Junte pelo menos uma peça impressa ou um material.'); return; }
     if (n.comps.some(c => c.partId === n.id)){ toast('Um artigo não pode conter-se a si próprio.'); return; }
     const first = n.comps.map(c => S.parts.find(x => x.id === c.partId)).find(x => x && x.thumb); n.img = IMGV.ar || ''; n.thumb = n.img || (first ? first.thumb : ''); n.files = await filesCommit('ar', p.files);
+    if (hasFixed(n)) n.costRef = r2(partCalc({...expandArt(n), fixedPrice:null}).cost);
     await put('parts', n); closeDlg(); toast(isNew ? 'Artigo criado.' : 'Artigo atualizado.');
     if (opts.after) opts.after(n);
   }});
@@ -3054,7 +3095,7 @@ function artigoForm(p, opts = {}){
       mats:readStock('ar'), steps:readSteps('ar'),
       costs:[...document.querySelectorAll('#ar-costs .cost-row')].map(r => ({desc:val('ar-kd-' + r.dataset.r).trim(), eur:r2(numv('ar-ke-' + r.dataset.r))})).filter(c => c.desc || c.eur),
       fixedPrice:val('ar-pmode') === 'fixed' && val('ar-fixed') !== '' ? r2(numv('ar-fixed')) : null, vatRate:val('ar-vat') === '' ? +s.vat : Math.max(0, numv('ar-vat')), notes:val('ar-notes').trim(),
-      variants:[...document.querySelectorAll('#ar-vars .var-row')].map(r => ({id:r.dataset.r, name:val('ar-vn-' + r.dataset.r).trim(), note:val('ar-vo-' + r.dataset.r).trim()})).filter(v => v.name),
+      variants:[...document.querySelectorAll('#ar-vars .var-row')].map(r => ({id:r.dataset.r, name:val('ar-vn-' + r.dataset.r).trim(), note:val('ar-vo-' + r.dataset.r).trim(), ...((p.variants || []).find(x => x.id === r.dataset.r && x.code) ? {code:(p.variants || []).find(x => x.id === r.dataset.r).code} : {})})).filter(v => v.name),
       minStock:Math.max(0, Math.round(numv('ar-min'))) || 0, restockTo:Math.max(0, Math.round(numv('ar-to'))) || 0};
   }
 }
@@ -3315,7 +3356,7 @@ function vStock(){
   const rows = stockRows(), low = rows.filter(r => r.low), tot = rows.reduce((a, r) => a + Math.max(0, r.qty), 0);
   const so = stockOrders().map(o => ({o, st:orderState(o)}));
   const show = rows.filter(r => r.qty || r.prod || r.min || st.stockAll);
-  return `<div class="page-h"><div><div class="eyebrow">Vendas</div><h1>Artigos prontos</h1><p class="muted">${tot} artigo${tot === 1 ? '' : 's'} em stock${low.length ? ` · <b class="neg-txt">${low.length} abaixo do mínimo</b>` : ''}</p></div><div class="actions"><a class="btn" href="#venda">Venda rápida</a><button class="btn primary" data-act="stock-order">Produzir para stock</button></div></div>
+  return `<div class="page-h"><div><div class="eyebrow">Vendas</div><h1>Artigos prontos</h1><p class="muted">${tot} artigo${tot === 1 ? '' : 's'} em stock${low.length ? ` · <b class="neg-txt">${low.length} abaixo do mínimo</b>` : ''}</p></div><div class="actions"><a class="btn" href="#venda">Venda rápida</a><button class="btn" data-act="price-labels">Etiquetas de preço</button><button class="btn primary" data-act="stock-order">Produzir para stock</button></div></div>
     ${so.length ? `<section class="panel"><div class="panel-h"><h2>Em produção para stock</h2></div><div class="tbl-wrap"><table><thead><tr><th>Ordem</th><th>Artigos</th><th>Pronto até</th><th>Estado</th><th></th></tr></thead><tbody>
       ${so.map(({o, st: t}) => { const [l, c] = OSTATUS[t.status] || ['—', '']; return `<tr class="click" data-act="edit-order" data-id="${o.id}"><td class="mono">${esc(o.number)}</td><td>${(o.items || []).map(i => `${i.qty} × ${esc(i.desc)}`).join(', ')}</td><td>${fmtDate(o.due)}</td><td><span class="pill ${c}">${l}</span> <small class="muted">${t.done}/${t.total} peças</small></td><td class="r">${t.status === 'pronta' ? `<button class="btn sm primary" data-act="stock-in" data-id="${o.id}">Dar entrada no stock</button>` : ''}</td></tr>`; }).join('')}
     </tbody></table></div></section>` : ''}
@@ -3340,7 +3381,7 @@ function cartTotals(disc = +CART.disc || 0){
 function cartAdd(p, v){
   const k = p.id + '|' + (v ? v.id : ''), ex = CART.find(l => l.k === k);
   if (ex) ex.qty++;
-  else CART.push({k, partId:p.id, variantId:v ? v.id : '', variantName:v ? v.name : '', desc:p.name + (v ? ' — ' + v.name : ''), qty:1, price:r2(partPrice(p)), vatRate:vatOf(p), cost:r2(partCalc(p).cost), thumb:p.thumb || ''});
+  else CART.push({k, partId:p.id, variantId:v ? v.id : '', variantName:v ? v.name : '', desc:p.name + (v ? ' — ' + v.name : ''), qty:1, price:r2(partPrice(p)), vatRate:vatOf(p), cost:r2(unitCostOf(p)), thumb:p.thumb || ''});
   renderCart();
 }
 function renderCart(){
@@ -3351,6 +3392,16 @@ function renderCart(){
     <button type="button" class="btn primary cart-pay" data-act="cart-pay">Cobrar ${eur(t.total)} <small>${t.units} artigo${t.units === 1 ? '' : 's'}</small></button>`
     : '<p class="muted" style="margin:0">Toque nos artigos para os juntar à venda.</p>';
 }
+function posPick(p){
+  const vs = variantsOf(p); if (!vs.length){ cartAdd(p); return; }
+  openDlg(p.name, `<div class="pos-vars">${vs.map(v => `<button type="button" class="btn" data-act="pos-addv" data-id="${p.id}" data-v="${v.id}">${esc(v.name)}<small>${stockQty(p.id, v.id)} em stock</small></button>`).join('')}</div>`, {submit:''});
+}
+function posCode(t){
+  const r = findByCode(t);
+  if (!r){ toast(`Não há nenhum artigo com o código ${String(t).trim()}.`); return; }
+  if (r.v) cartAdd(r.p, r.v); else posPick(r.p);
+}
+document.addEventListener('keydown', e => { if (e.target && e.target.id === 'pos-code' && e.key === 'Enter'){ e.preventDefault(); const t = e.target.value; e.target.value = ''; if (t.trim()) posCode(t); } });
 function salePayDlg(){
   const t = cartTotals(); if (!t.lines.length) return;
   openDlg(`Cobrar ${eur(t.total)}`, `<div class="pay-grid">${PAYS.map(([k, l], i) => `<label class="pay-opt"><input type="radio" name="sp-pay" value="${k}" ${i === 0 ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div>
@@ -3362,10 +3413,10 @@ function salePayDlg(){
     const c = numv('sp-cash'); $('#sp-change').textContent = c ? (c >= t.total ? eur(c - t.total) : 'falta ' + eur(t.total - c)) : '—';
   }, handler: async () => {
     const pay = (document.querySelector('[name="sp-pay"]:checked') || {}).value || 'dinheiro';
-    const sale = {id:uid(), number:nextNumber(S.sales, 'VD'), date:today(), at:new Date().toISOString(), event:saleEvent(), lines:t.lines.map(({k, thumb, ...l}) => l), disc:t.disc, gross:t.gross, total:t.total, net:t.net, pay, cash:pay === 'dinheiro' ? numv('sp-cash') || null : null, note:val('sp-note').trim()};
+    const sale = {id:uid(), number:nextNumber(S.sales, 'VD'), date:today(), at:new Date().toISOString(), fairId:(saleFair() || {}).id || '', event:(saleFair() || {}).name || saleEvent(), lines:t.lines.map(({k, thumb, ...l}) => l), disc:t.disc, gross:t.gross, total:t.total, net:t.net, pay, cash:pay === 'dinheiro' ? numv('sp-cash') || null : null, note:val('sp-note').trim()};
     await put('sales', sale);
     for (const l of sale.lines) await stockMove({partId:l.partId, variantId:l.variantId, variantName:l.variantName, qty:-l.qty, kind:'venda', ref:sale.number, refId:sale.id});
-    CART = []; closeDlg(); toast(`Venda ${sale.number}: ${eur(sale.total)} (${(PAYS.find(x => x[0] === pay) || [, ''])[1]}).`); render();
+    CART = []; closeDlg(); toast(`Venda ${sale.number}: ${eur(sale.total)} (${(PAYS.find(x => x[0] === pay) || [, ''])[1]}).${!online || !navigator.onLine ? ' Guardada neste aparelho; será enviada quando houver rede.' : ''}`); render();
   }});
 }
 async function saleCancel(id){
@@ -3375,14 +3426,19 @@ async function saleCancel(id){
 }
 function vSale(){
   const arts = S.parts.filter(isArt).filter(p => hasFixed(p) || true).sort((a, b) => (stockAny(b.id) - stockAny(a.id)) || a.name.localeCompare(b.name, 'pt'));
-  const ev = saleEvent(), day = st.saleDay || today();
+  const ev = saleEvent(), day = st.saleDay || today(), fair = saleFair(), fairsNow = S.fairs.filter(f => fairOn(f)), cash = cashOpen();
   const sales = S.sales.filter(x => x.date === day).sort((a, b) => (b.at || '').localeCompare(a.at || ''));
   const by = k => sales.reduce((m, x) => (m[x[k] || ''] = (m[x[k] || ''] || 0) + x.total, m), {});
   const tot = sales.reduce((a, x) => a + x.total, 0), units = sales.reduce((a, x) => a + x.lines.reduce((b, l) => b + l.qty, 0), 0);
   const tile = p => { const vs = variantsOf(p), q = vs.length ? vs.reduce((a, v) => a + stockQty(p.id, v.id), 0) + stockQty(p.id, '') : stockQty(p.id, ''); return `<button type="button" class="pos-tile" data-act="pos-add" data-id="${p.id}">${p.thumb ? `<img src="${esc(p.thumb)}" alt="">` : `<span class="pos-ph">${serraSvg('currentColor', 22)}</span>`}<b>${esc(p.name)}</b><span class="pos-p num">${eur(partPrice(p))}</span><small class="${q > 0 ? '' : 'neg-txt'}">${q > 0 ? q + ' em stock' : 'sem stock'}${vs.length ? ` · ${vs.length} variantes` : ''}</small></button>`; };
   setTimeout(renderCart, 0);
-  return `<div class="page-h"><div><div class="eyebrow">Vendas</div><h1>Venda rápida</h1><p class="muted">Registo interno de vendas em feiras e mercados (não emite fatura). Desconta do stock de artigos prontos.</p></div><div class="actions"><a class="btn" href="#stock">Artigos prontos</a></div></div>
-    <div class="row pos-ev">${F('pos-event', 'Feira ou local', inp('pos-event', ev, 'text', 'placeholder="ex.: Mercado de Natal de Braga"'))}</div>
+  return `<div class="page-h"><div><div class="eyebrow">Vendas</div><h1>Venda rápida</h1><p class="muted">Registo interno de vendas em feiras e mercados (não emite fatura). Desconta do stock de artigos prontos.</p></div><div class="actions"><a class="btn" href="#feiras">Feiras</a><a class="btn" href="#stock">Artigos prontos</a></div></div>
+    <div class="pos-top">
+      ${fairsNow.length ? F('pos-fair', 'Feira', sel('pos-fair', [...fairsNow.map(f => [f.id, f.name]), ['', 'Outra / sem feira']], fair ? fair.id : '')) : ''}
+      ${fair ? '' : F('pos-event', fairsNow.length ? 'Local' : 'Feira ou local', inp('pos-event', ev, 'text', 'placeholder="ex.: Mercado de Natal de Braga"'))}
+      <div class="field pos-code-f"><label for="pos-code">Código do artigo</label><div class="pos-code"><input id="pos-code" autocomplete="off" placeholder="leitor ou teclado + Enter" enterkeyhint="done"><button type="button" class="btn" data-act="pos-scan" title="Ler com a câmara">Câmara</button></div></div>
+      <div class="pos-cash">${cash ? `<span><span class="pill ok">Caixa aberta</span> desde as ${(cash.openedAt || '').slice(11, 16)} · troco ${eur(cash.openCash)}</span><button type="button" class="btn sm" data-act="cash-close">Fechar caixa</button>` : `<span class="muted">Caixa fechada</span><button type="button" class="btn sm" data-act="cash-open">Abrir caixa</button>`}</div>
+    </div>
     <div class="pos"><section class="pos-grid">${arts.length ? arts.map(tile).join('') : '<div class="empty">Ainda não há artigos. Crie-os em Peças.</div>'}</section>
       <aside class="panel pos-cart"><h2>Venda</h2><div id="cart"></div></aside></div>
     <section class="panel"><div class="panel-h"><div><h2>Vendas de ${day === today() ? 'hoje' : fmtDate(day)}</h2><small class="muted">${sales.length} venda${sales.length === 1 ? '' : 's'} · ${units} artigos · <b>${eur(tot)}</b>${Object.keys(by('pay')).length ? ' · ' + Object.entries(by('pay')).map(([k, v]) => `${(PAYS.find(x => x[0] === k) || [, k])[1]} ${eur(v)}`).join(' · ') : ''}</small></div><input type="date" id="pos-day" value="${day}" aria-label="Dia" style="max-width:170px"></div>
@@ -3471,6 +3527,215 @@ async function publicOrder(token){
     <p class="muted" style="font-size:.85rem">Dúvidas? ${esc([co.phone, co.email].filter(Boolean).join(' · ') || 'Contacte-nos.')}</p></div>`;
 }
 
+/* ---------- feiras ---------- */
+// feira: {id, name, place, start, end, standCost, travelCost, otherCost, notes}
+const fairDays = f => f && f.start ? Math.max(1, Math.round((new Date((f.end || f.start) + 'T12:00') - new Date(f.start + 'T12:00')) / 864e5) + 1) : 1;
+const fairCosts = f => (+f.standCost || 0) + (+f.travelCost || 0) + (+f.otherCost || 0);
+const fairOn = (f, d = today()) => !!f.start && f.start <= d && d <= (f.end || f.start);
+const fairSales = f => S.sales.filter(x => x.fairId === f.id);
+const saleLinesCost = x => x.lines.reduce((a, l) => a + (+l.cost || 0) * l.qty, 0);
+function fairResult(f){
+  const ss = fairSales(f), total = ss.reduce((a, x) => a + x.total, 0), net = ss.reduce((a, x) => a + x.net, 0), cost = ss.reduce((a, x) => a + saleLinesCost(x), 0);
+  const units = ss.reduce((a, x) => a + x.lines.reduce((b, l) => b + l.qty, 0), 0), costs = fairCosts(f);
+  return {n:ss.length, units, total, net, cost, costs, profit:net - cost - costs, perDay:(net - cost - costs) / fairDays(f)};
+}
+// o que levar: média de unidades vendidas por dia nas feiras anteriores × dias desta feira (+20%)
+function fairSuggest(f){
+  const past = S.fairs.filter(x => x.id !== f.id && fairSales(x).length);
+  let ss, days, basis;
+  const gone = x => fairOn(x) ? Math.max(1, Math.round((new Date(today() + 'T12:00') - new Date(x.start + 'T12:00')) / 864e5) + 1) : fairDays(x);
+  if (past.length){ ss = past.flatMap(fairSales); days = past.reduce((a, x) => a + gone(x), 0); basis = `${past.length} feira${past.length === 1 ? '' : 's'} anterior${past.length === 1 ? '' : 'es'} (${days} dia${days === 1 ? '' : 's'})`; }
+  else { ss = S.sales; days = new Set(ss.map(x => x.date)).size; basis = days ? `vendas rápidas de ${days} dia${days === 1 ? '' : 's'}` : ''; }
+  if (!ss.length) return {basis:'', rows:[]};
+  const by = {};
+  ss.forEach(x => x.lines.forEach(l => { const k = l.partId + '|' + (l.variantId || ''); const r = by[k] = by[k] || {partId:l.partId, vid:l.variantId || '', name:l.desc, units:0}; r.units += l.qty; }));
+  const rows = Object.values(by).filter(r => S.parts.some(p => p.id === r.partId)).map(r => { const want = Math.ceil(r.units / Math.max(1, days) * fairDays(f) * 1.2), have = stockQty(r.partId, r.vid), prod = inProduction(r.partId, r.vid);
+    return {...r, want, have, prod, short:Math.max(0, want - have - prod)}; }).sort((a, b) => b.want - a.want);
+  return {basis, rows};
+}
+function fairForm(f){
+  const isNew = !f; f = f ? cp(f) : {id:uid(), name:'', place:'', start:today(), end:today(), standCost:0, travelCost:0, otherCost:0, notes:''};
+  const r = isNew ? null : fairResult(f), sg = fairSuggest(f), cs = S.cash.filter(c => c.fairId === f.id).sort((a, b) => (a.openedAt || '').localeCompare(b.openedAt || ''));
+  openDlg(isNew ? 'Nova feira' : f.name, `<div class="row">${F('fa-name', 'Nome', inp('fa-name', f.name, 'text', 'placeholder="ex.: Mercado de Natal de Braga"'))}${F('fa-place', 'Local', inp('fa-place', f.place || '', 'text'))}</div>
+    <div class="row">${F('fa-start', 'Início', inp('fa-start', f.start, 'date'))}${F('fa-end', 'Fim', inp('fa-end', f.end || f.start, 'date'))}</div>
+    <div class="row">${F('fa-stand', 'Espaço / banca (€)', inp('fa-stand', f.standCost || 0, 'number', 'min="0" step="0.01"'))}${F('fa-travel', 'Deslocação (€)', inp('fa-travel', f.travelCost || 0, 'number', 'min="0" step="0.01"'))}${F('fa-other', 'Outros custos (€)', inp('fa-other', f.otherCost || 0, 'number', 'min="0" step="0.01"'))}</div>
+    ${F('fa-notes', 'Notas', `<textarea id="fa-notes" placeholder="ex.: montar às 9h, levar extensão e toalha">${esc(f.notes || '')}</textarea>`)}
+    ${r && r.n ? `<h3>Resultado</h3><div class="ckpis"><div class="kpi"><span>Vendas</span><b>${r.n} · ${r.units} art.</b></div><div class="kpi"><span>Recebido</span><b>${eur(r.total)}</b></div><div class="kpi"><span>Sem IVA</span><b>${eur(r.net)}</b></div><div class="kpi"><span>Custo dos artigos</span><b>${eur(r.cost)}</b></div><div class="kpi"><span>Custos da feira</span><b>${eur(r.costs)}</b></div><div class="kpi ${r.profit < 0 ? 'bad' : ''}"><span>Lucro da feira</span><b>${eur(r.profit)}</b></div></div>` : ''}
+    ${cs.length ? `<h3>Caixas</h3><ul class="alerts">${cs.map(c => `<li><span class="pill ${c.closedAt ? (Math.abs(c.diff || 0) < .01 ? 'ok' : 'warn') : 'info'}">${c.closedAt ? (Math.abs(c.diff || 0) < .01 ? 'Certa' : (c.diff > 0 ? '+' : '') + eur(c.diff)) : 'Aberta'}</span><div class="txt">${fmtDate(c.date)} · troco inicial ${eur(c.openCash)}<small>${c.closedAt ? `Fechada às ${c.closedAt.slice(11, 16)} · dinheiro contado ${eur((c.counted || {}).dinheiro || 0)} (esperado ${eur((c.expected || {}).dinheiro || 0)})${c.note ? ' · ' + esc(c.note) : ''}` : `Aberta às ${(c.openedAt || '').slice(11, 16)}`}</small></div></li>`).join('')}</ul>` : ''}
+    <h3>O que levar</h3>${sg.rows.length ? `<p class="muted" style="margin:0;font-size:.85rem">Sugestão com base em ${esc(sg.basis)}, para ${fairDays(f)} dia${fairDays(f) === 1 ? '' : 's'} (+20% de margem).</p>
+      <div class="tbl-wrap"><table><thead><tr><th>Artigo</th><th class="r">Levar</th><th class="r">Em stock</th><th class="r">Em produção</th><th class="r">Faltam</th><th></th></tr></thead><tbody>
+      ${sg.rows.map(x => `<tr><td>${esc(x.name)}</td><td class="r num"><b>${x.want}</b></td><td class="r num">${x.have}</td><td class="r num">${x.prod || '—'}</td><td class="r num ${x.short ? 'neg-txt' : ''}">${x.short || '—'}</td><td class="r">${x.short ? `<button type="button" class="btn sm" data-act="restock" data-id="${x.partId}" data-v="${x.vid}" data-n="${x.short}">Produzir ${x.short}</button>` : ''}</td></tr>`).join('')}
+      </tbody></table></div>` : '<p class="muted" style="margin:0">Ainda não há vendas para basear a sugestão. Depois da primeira feira, a app sugere quantidades.</p>'}`,
+  {wide:!isNew, extra:isNew ? '' : `<div class="actions"><button type="button" class="btn danger" data-act="del" data-col="fairs" data-id="${f.id}">Eliminar</button></div>`, handler: async () => {
+    const n = {...f, name:val('fa-name').trim(), place:val('fa-place').trim(), start:val('fa-start'), end:val('fa-end') < val('fa-start') ? val('fa-start') : val('fa-end'), standCost:numv('fa-stand'), travelCost:numv('fa-travel'), otherCost:numv('fa-other'), notes:val('fa-notes').trim()};
+    if (!n.name){ toast('Indique o nome da feira.'); return; }
+    await put('fairs', n); closeDlg(); toast(isNew ? 'Feira criada.' : 'Feira guardada.'); render();
+  }});
+}
+function vFairs(){
+  const t = today(), fs = [...S.fairs].sort((a, b) => (b.start || '').localeCompare(a.start || ''));
+  const next = fs.filter(f => (f.end || f.start) >= t).reverse(), past = fs.filter(f => (f.end || f.start) < t);
+  const row = f => { const r = fairResult(f); return `<tr class="click" data-act="edit-fair" data-id="${f.id}" tabindex="0"><td><b>${esc(f.name)}</b>${fairOn(f) ? ' <span class="pill ok">a decorrer</span>' : ''}<br><small class="muted">${esc(f.place || '')}</small></td><td>${fmtDate(f.start)}${f.end && f.end !== f.start ? ' – ' + fmtDate(f.end) : ''}</td><td class="r num">${fairDays(f)}</td><td class="r num">${r.n ? eur(r.total) : '—'}</td><td class="r num">${eur(r.costs)}</td><td class="r num ${r.profit < 0 ? 'neg-txt' : ''}">${r.n || r.costs ? `<b>${eur(r.profit)}</b>` : '—'}</td><td class="r num">${r.n ? eur(r.perDay) : '—'}</td></tr>`; };
+  const tbl = list => `<div class="tbl-wrap"><table><thead><tr><th>Feira</th><th>Datas</th><th class="r">Dias</th><th class="r">Vendas</th><th class="r">Custos</th><th class="r">Lucro</th><th class="r">Lucro/dia</th></tr></thead><tbody>${list.map(row).join('')}</tbody></table></div>`;
+  return `<div class="page-h"><div><div class="eyebrow">Vendas</div><h1>Feiras</h1><p class="muted">Agenda das feiras e mercados, custos, o que levar e o lucro de cada uma.</p></div><div class="actions"><a class="btn" href="#venda">Venda rápida</a><button class="btn primary" data-act="new-fair">Nova feira</button></div></div>
+    <section class="panel"><div class="panel-h"><h2>Próximas</h2></div>${next.length ? tbl(next) : '<div class="empty">Sem feiras marcadas. Use <b>Nova feira</b>.</div>'}</section>
+    ${past.length ? `<section class="panel"><div class="panel-h"><h2>Anteriores</h2></div>${tbl(past)}<p class="hint muted" style="margin:0">Lucro = vendas sem IVA − custo de produção dos artigos − custos da feira (espaço, deslocação e outros).</p></section>` : ''}`;
+}
+
+/* ---------- caixa (abrir com troco, fechar com contagem) ---------- */
+// caixa: {id, fairId, date, openCash, openedAt, closedAt, counted:{dinheiro, mbway, cartao, outro}, expected:{…}, diff, note}
+const saleFair = () => { let id = ''; try{ id = localStorage.getItem('saleFair') || ''; }catch(e){} const f = S.fairs.find(x => x.id === id); return f && fairOn(f) ? f : null; };
+const cashOpen = () => { const f = saleFair(); return S.cash.find(c => c.date === today() && (c.fairId || '') === (f ? f.id : '') && !c.closedAt); };
+function cashExpected(c){
+  const ss = S.sales.filter(x => x.date === c.date && (x.fairId || '') === (c.fairId || '') && (x.at || '') >= (c.openedAt || '') && (!c.closedAt || (x.at || '') <= c.closedAt));
+  const e = {dinheiro:+c.openCash || 0, mbway:0, cartao:0, outro:0}; ss.forEach(x => { e[x.pay] = (e[x.pay] || 0) + x.total; });
+  Object.keys(e).forEach(k => e[k] = r2(e[k])); return {e, n:ss.length, total:r2(ss.reduce((a, x) => a + x.total, 0))};
+}
+function cashOpenDlg(){
+  const f = saleFair();
+  openDlg('Abrir caixa', `<p style="margin:0">${f ? `Feira: <b>${esc(f.name)}</b>` : 'Sem feira escolhida'} · ${fmtDate(today())}</p>${F('ca-open', 'Troco inicial em dinheiro (€)', inp('ca-open', 50, 'number', 'min="0" step="0.5" inputmode="decimal"'))}`,
+  {submit:'Abrir caixa', handler: async () => {
+    await put('cash', {id:uid(), fairId:f ? f.id : '', date:today(), openCash:numv('ca-open'), openedAt:new Date().toISOString()}); closeDlg(); toast('Caixa aberta.'); render();
+  }});
+}
+function cashCloseDlg(){
+  const c = cashOpen(); if (!c) return;
+  const {e, n, total} = cashExpected(c);
+  const lab = {dinheiro:'Dinheiro na caixa', mbway:'MB Way recebido', cartao:'Cartão (talões do terminal)', outro:'Outro'};
+  openDlg('Fechar caixa', `<p style="margin:0">${n} venda${n === 1 ? '' : 's'} desde as ${(c.openedAt || '').slice(11, 16)} · ${eur(total)} · troco inicial ${eur(c.openCash)}</p>
+    <div class="tbl-wrap"><table><thead><tr><th>Forma</th><th class="r">Esperado</th><th style="width:150px">Contado</th><th class="r">Diferença</th></tr></thead><tbody>
+    ${Object.keys(lab).filter(k => k === 'dinheiro' || e[k]).map(k => `<tr><td>${lab[k]}</td><td class="r num">${eur(e[k])}</td><td>${inp('cc-' + k, k === 'dinheiro' ? '' : e[k], 'number', 'min="0" step="0.01" inputmode="decimal"')}</td><td class="r num" id="cc-d-${k}">—</td></tr>`).join('')}
+    </tbody></table></div>${F('cc-note', 'Nota', inp('cc-note', '', 'text', 'placeholder="ex.: faltam 2 € de troco dado a mais"'))}
+    <p id="cc-out" style="margin:0"></p>`,
+  {submit:'Fechar caixa', input: () => {
+    let tot = 0; Object.keys(lab).forEach(k => { const el = $('#cc-' + k); if (!el) return; const d = el.value === '' ? null : numv('cc-' + k) - e[k]; if (d != null) tot += d; $('#cc-d-' + k).innerHTML = d == null ? '—' : `<b class="${Math.abs(d) < .01 ? '' : 'neg-txt'}">${d > 0 ? '+' : ''}${eur(d)}</b>`; });
+    $('#cc-out').innerHTML = $('#cc-dinheiro').value === '' ? 'Conte o dinheiro da caixa (incluindo o troco inicial).' : Math.abs(tot) < .01 ? '<b>A caixa está certa.</b>' : `Diferença total: <b class="neg-txt">${tot > 0 ? '+' : ''}${eur(tot)}</b>`;
+  }, handler: async () => {
+    if ($('#cc-dinheiro').value === ''){ toast('Indique o dinheiro contado.'); return; }
+    const counted = {}; Object.keys(lab).forEach(k => { if ($('#cc-' + k)) counted[k] = numv('cc-' + k); });
+    const diff = r2(Object.keys(counted).reduce((a, k) => a + counted[k] - e[k], 0));
+    await put('cash', {...c, closedAt:new Date().toISOString(), counted, expected:e, diff, note:val('cc-note').trim()}); closeDlg();
+    toast(Math.abs(diff) < .01 ? 'Caixa fechada: está certa.' : `Caixa fechada com uma diferença de ${eur(diff)}.`); render();
+  }});
+}
+
+/* ---------- códigos dos artigos e etiquetas de preço ---------- */
+// cada artigo recebe um código curto (A001) e cada variante um número (A001-2); vão no código de barras da etiqueta
+const codeOf = (p, v) => p && p.sku ? (v ? `${p.sku}-${v.code || 0}` : p.sku) : '';
+async function ensureSkus(list){
+  let max = Math.max(+(S.settings.skuMax || 0), ...S.parts.map(p => +(/^A(\d+)$/.exec(p.sku || '') || [0, 0])[1]), 0), changed = false;
+  for (const p0 of list){
+    const p = cp(S.parts.find(x => x.id === p0.id) || p0); let ch = false;
+    if (!p.sku){ p.sku = 'A' + String(++max).padStart(3, '0'); ch = true; }
+    let vm = Math.max(0, ...(p.variants || []).map(v => +v.code || 0));
+    (p.variants || []).forEach(v => { if (!v.code){ v.code = ++vm; ch = true; } });
+    if (ch){ await put('parts', p); changed = true; }
+  }
+  if (max > +(S.settings.skuMax || 0)) await putSettings({...S.settings, skuMax:max});
+  return changed;
+}
+function findByCode(t){
+  t = String(t || '').trim().toUpperCase(); if (!t) return null;
+  for (const p of S.parts.filter(isArt)){
+    if (!p.sku) continue;
+    if (p.sku.toUpperCase() === t) return {p, v:null};
+    const v = variantsOf(p).find(v => `${p.sku}-${v.code}`.toUpperCase() === t); if (v) return {p, v};
+  }
+  return null;
+}
+function drawPriceLabel(doc, it, x, y, w, h, mono = true){
+  const f = Math.min(w / 50, h / 30), pad = 2.2 * f, K = [0, 0, 0];
+  doc.setTextColor(0); pdfSerra(doc, x + pad, y + pad, 3 * f, K);
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(6.5 * f); doc.text('Serras3D', x + pad + 4.4 * f, y + pad + 2.4 * f);
+  doc.setFontSize(13 * f); doc.text(pdfT(eur(it.price)), x + w - pad, y + pad + 4.2 * f, {align:'right'});
+  let cy = y + pad + 9 * f; const tw = w - 2 * pad;
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(8.5 * f); doc.splitTextToSize(pdfT(it.name), tw).slice(0, 2).forEach(l => { doc.text(l, x + pad, cy); cy += 3.4 * f; });
+  if (it.vname){ doc.setFont('helvetica', 'normal'); doc.setFontSize(7 * f); doc.text(pdfT(doc.splitTextToSize(pdfT(it.vname), tw)[0]), x + pad, cy); }
+  const bh = 6.5 * f, by = y + h - pad - bh - 2.4 * f;
+  drawBarcode(doc, it.code, x + pad * .3, by, w - pad * .6, bh);
+  doc.setFont('courier', 'bold'); doc.setFontSize(6.5 * f); doc.text(it.code, x + w / 2, y + h - pad + .2, {align:'center'});
+}
+// térmica de 80 mm: duas etiquetas de 36 × 26 mm por linha, com linhas de corte
+function priceLabelsDoc(D, items, fmt, skip = 0){
+  if (fmt === 'termica'){
+    const W = 80, M = 4, LW = 36, LH = 26, G = 0, rows = Math.ceil(items.length / 2), H = rows * LH + 2 * M;
+    const doc = new D({unit:'mm', format:[W, Math.max(H, 30)], orientation:'portrait', compress:true});
+    items.forEach((it, i) => { const r = Math.floor(i / 2), c = i % 2; drawPriceLabel(doc, it, M + c * (LW + G), M + r * LH, LW, LH); });
+    doc.setDrawColor(0); doc.setLineWidth(.15); doc.setLineDashPattern([.8, .8], 0);
+    for (let r = 1; r < rows; r++) doc.line(M, M + r * LH, W - M, M + r * LH);
+    doc.line(M + LW, M, M + LW, M + rows * LH); doc.setLineDashPattern([], 0);
+    return doc;
+  }
+  if (fmt === '50x30'){
+    const doc = new D({unit:'mm', format:[50, 30], orientation:'landscape'});
+    items.forEach((it, i) => { if (i) doc.addPage([50, 30], 'landscape'); drawPriceLabel(doc, it, 0, 0, 50, 30); });
+    return doc;
+  }
+  const doc = new D({unit:'mm', format:'a4'}), LW = 63.5, LH = 38.1, L = 7.2, T = 15.15, PX = 66.04;
+  items.forEach((it, i) => { const k = i + skip, pos = k % 21; if (k && pos === 0) doc.addPage(); drawPriceLabel(doc, it, L + (pos % 3) * PX, T + Math.floor(pos / 3) * LH, LW, LH); });
+  return doc;
+}
+function priceLabelsDlg(onlyId){
+  const rows = stockRows().filter(r => !onlyId || r.p.id === onlyId);
+  if (!rows.length){ toast('Ainda não há artigos.'); return; }
+  openDlg('Etiquetas de preço', `<p style="margin:0">Etiqueta com o preço e um código de barras do artigo (e da cor). Na venda rápida, leia o código com um leitor USB/Bluetooth ou com a câmara para juntar o artigo à venda.</p>
+    <div class="row">${F('pl-fmt', 'Formato', sel('pl-fmt', [['termica', 'Impressora térmica 80 mm (2 por linha, 36 × 26 mm)'], ['50x30', 'Rolo de etiquetas 50 × 30 mm'], ['a4', 'Folha A4 de 21 etiquetas (63,5 × 38,1 mm)']], 'termica'))}<div class="field" id="pl-skip-w" hidden><label for="pl-skip">Começar na etiqueta nº</label>${inp('pl-skip', 1, 'number', 'min="1" max="21"')}</div></div>
+    <div class="tbl-wrap"><table><thead><tr><th>Artigo</th><th class="r">Preço</th><th class="r">Em stock</th><th style="width:110px">Etiquetas</th></tr></thead><tbody>
+    ${rows.map((r, i) => `<tr><td>${esc(r.name)}</td><td class="r num">${eur(partPrice(r.p))}</td><td class="r num">${r.qty}</td><td>${inp('pq-' + i, Math.max(0, r.qty), 'number', `min="0" step="1" data-pl="${r.p.id}|${r.vid}"`)}</td></tr>`).join('')}
+    </tbody></table></div><p class="muted" id="pl-out" style="margin:0"></p>`,
+  {wide:true, submit:'Gerar PDF', extra:`<div class="actions"><button type="button" class="btn" data-act="pl-thermal">Imprimir na térmica</button></div>`,
+   input: () => { $('#pl-skip-w').hidden = val('pl-fmt') !== 'a4'; const n = [...document.querySelectorAll('[data-pl]')].reduce((a, i) => a + Math.max(0, Math.round(+i.value || 0)), 0); $('#pl-out').textContent = `${n} etiqueta${n === 1 ? '' : 's'}`; },
+   handler: async () => { const items = await priceLabelItems(); if (!items) return;
+    let jsPDF; try{ jsPDF = await ensureJsPDF(); await ensureBarcode(); }catch(e){ toast('Não foi possível carregar o gerador de PDF. Verifique a ligação.'); return; }
+    const doc = priceLabelsDoc(jsPDF, items, val('pl-fmt'), Math.min(21, Math.max(1, Math.round(numv('pl-skip')))) - 1);
+    await downloads.save({filename:`etiquetas-precos-${today()}.pdf`, data:doc.output('blob')}); closeDlg(); toast('PDF das etiquetas criado.'); }});
+}
+async function priceLabelItems(){
+  const want = [...document.querySelectorAll('[data-pl]')].map(i => ({k:i.dataset.pl, n:Math.max(0, Math.round(+i.value || 0))})).filter(x => x.n);
+  if (!want.length){ toast('Indique quantas etiquetas quer de cada artigo.'); return null; }
+  await ensureSkus([...new Set(want.map(x => x.k.split('|')[0]))].map(id => S.parts.find(p => p.id === id)).filter(Boolean));
+  const items = [];
+  want.forEach(({k, n}) => { const [pid, vid] = k.split('|'), p = S.parts.find(x => x.id === pid), v = vid ? variantsOf(p).find(x => x.id === vid) : null; if (!p) return;
+    for (let i = 0; i < n; i++) items.push({name:p.name, vname:v ? v.name : '', price:partPrice(p), code:codeOf(p, v)}); });
+  return items;
+}
+
+/* ---------- custos fixos e resultado do mês ---------- */
+const fixedMonthly = (s = settings()) => (s.fixedCosts || []).reduce((a, c) => a + (c.per === 'ano' ? (+c.eur || 0) / 12 : +c.eur || 0), 0);
+function monthResult(month){
+  const ords = S.orders.filter(o => !o.stock && o.closed !== 'cancelada' && (o.date || '').startsWith(month)).map(orderProfit);
+  const ss = S.sales.filter(x => (x.date || '').startsWith(month));
+  const oRev = ords.reduce((a, p) => a + p.revenue, 0), oPro = ords.reduce((a, p) => a + p.profit, 0);
+  const sRev = ss.reduce((a, x) => a + x.net, 0), sPro = sRev - ss.reduce((a, x) => a + saleLinesCost(x), 0);
+  const fairs = S.fairs.filter(f => (f.start || '').startsWith(month)), fCost = fairs.reduce((a, f) => a + fairCosts(f), 0);
+  const fixed = fixedMonthly(), gross = oPro + sPro, net = gross - fCost - fixed, rev = oRev + sRev, margin = rev > 0 ? gross / rev : null;
+  const need = net < 0 && margin > 0 ? -net / margin : null;
+  return {nOrders:ords.length, nSales:ss.length, oRev, oPro, sRev, sPro, fCost, nFairs:fairs.length, fixed, gross, net, rev, margin, need};
+}
+function monthResultPanel(month){
+  const r = monthResult(month), s = settings(), L = (l, v, cls = '') => `<div class="l ${cls}"><span>${l}</span><span class="num">${v}</span></div>`;
+  return `<section class="panel"><div class="panel-h"><div><h2>Resultado do mês</h2><small class="muted">${new Date(month + '-15').toLocaleDateString('pt-PT', {month:'long', year:'numeric'})} · valores sem IVA</small></div><a class="btn ghost sm" href="#definicoes">Custos fixos</a></div>
+    <div class="sum month-res">${L(`Lucro das encomendas (${r.nOrders})`, eur(r.oPro))}${L(`Lucro das vendas rápidas (${r.nSales})`, eur(r.sPro))}${r.fCost ? L(`Custos das feiras (${r.nFairs})`, '−' + eur(r.fCost)) : ''}${L(`Custos fixos (${(s.fixedCosts || []).length})`, '−' + eur(r.fixed))}<hr>${L('<b>Lucro líquido</b>', `<b>${eur(r.net)}</b>`, r.net < 0 ? 'neg' : 'total')}</div>
+    <p style="margin:0">${!(s.fixedCosts || []).length ? 'Indique os custos fixos (renda, internet, programas, quotas…) em Definições para ver o lucro líquido real.' : r.net >= 0 ? `<b>Custos cobertos.</b> Este mês já pagou os custos fixos${r.fCost ? ' e as feiras' : ''}.` : r.need != null ? `Faltam <b>${eur(-r.net)}</b> de lucro para cobrir os custos. Com a margem média deste mês (${num(r.margin * 100, 1)}% do valor sem IVA), são cerca de <b>${eur(r.need)}</b> em vendas sem IVA (<b>${eur(r.need * (1 + (+s.vat || 0) / 100))}</b> com IVA).` : `Faltam <b>${eur(-r.net)}</b> de lucro para cobrir os custos.`}</p></section>`;
+}
+function fixedCostsEditor(list){
+  const row = (c = {}) => { const r = uid(); return `<div class="srow fc-row" data-r="${r}">${F('fc-n-' + r, 'Custo', inp('fc-n-' + r, c.name || '', 'text', 'placeholder="ex.: Renda da oficina"'))}${F('fc-e-' + r, 'Valor (€)', inp('fc-e-' + r, c.eur ?? '', 'number', 'min="0" step="0.01"'))}${F('fc-p-' + r, 'Período', sel('fc-p-' + r, [['mes', 'por mês'], ['ano', 'por ano']], c.per || 'mes'))}<button type="button" class="btn ghost" data-act="rm-srow" aria-label="Remover">✕</button></div>`; };
+  fixedCostsEditor.row = row;
+  return `<div class="items" id="fc-list">${(list || []).map(row).join('')}</div><div class="srow-add"><button type="button" class="btn sm" data-act="add-fc">Adicionar custo fixo</button></div>`;
+}
+const readFixedCosts = () => [...document.querySelectorAll('#fc-list .fc-row')].map(r => ({name:val('fc-n-' + r.dataset.r).trim(), eur:r2(numv('fc-e-' + r.dataset.r)), per:val('fc-p-' + r.dataset.r)})).filter(c => c.name || c.eur);
+
+/* ---------- margem baixa nos artigos de preço fixo ---------- */
+// custo atual (com os preços de hoje dos materiais) e preço sugerido (margem das Definições, nunca abaixo da margem mínima), arredondado a 0,50 €
+function artMargin(p){
+  if (!isArt(p) || !hasFixed(p)) return null;
+  const e = expandArt(p), c = partCalc({...e, fixedPrice:null}), rate = vatOf(p), ex = +p.fixedPrice / (1 + rate / 100), m = ex > 0 ? (ex - c.cost) / ex * 100 : -100;
+  const min = +(settings().minMargin ?? 25), floor = c.cost / Math.max(.05, 1 - min / 100) * (1 + rate / 100);
+  const sugg = Math.ceil(Math.max(c.price, floor) * 2) / 2;
+  return {p, cost:c.cost, m, min, sugg, low:m < min, rose:p.costRef ? c.cost - p.costRef : 0};
+}
+const lowMargins = () => S.parts.map(artMargin).filter(x => x && x.low);
+
 /* ---------- arrastar impressões planeadas no gráfico ---------- */
 (() => {
   let d = null, justDragged = 0;
@@ -3547,6 +3812,17 @@ document.addEventListener('click', async e => {
         try{ const n = await thermalPrintLabels(os, val('ol-mode'), Math.min(20, Math.max(1, Math.round(numv('ol-vol')))), false); toast(`${n} etiqueta${n === 1 ? '' : 's'} enviada${n === 1 ? '' : 's'} para a impressora.`); }
         catch(e){ console.error(e); toast((e.message || String(e)) + ' Pode configurar a impressora ou usar o PDF.'); }
         finally{ b.disabled = false; b.textContent = 'Imprimir na térmica'; } break; }
+      case 'new-fair': fairForm(); break;
+      case 'edit-fair': fairForm(find('fairs')); break;
+      case 'cash-open': cashOpenDlg(); break;
+      case 'cash-close': cashCloseDlg(); break;
+      case 'add-fc': { const w = document.createElement('div'); w.innerHTML = fixedCostsEditor.row(); $('#fc-list').append(w.firstElementChild); break; }
+      case 'fix-price': { const x = artMargin(S.parts.find(p => p.id === b.dataset.id)); if (!x) break; await put('parts', {...x.p, fixedPrice:x.sugg, costRef:r2(x.cost)}); toast(`${x.p.name}: preço atualizado para ${eur(x.sugg)}.`); render(); break; }
+      case 'price-labels': priceLabelsDlg(b.dataset.id); break;
+      case 'pl-thermal': { const items = await priceLabelItems(); if (!items) break; b.disabled = true;
+        try{ await ensureBarcode(); const cfg = thermalCfg(); const doc = priceLabelsDoc(rasterDocClass(cfg), items, 'termica'); await thermalSend(escposFromCanvases(doc.pages, cfg), cfg, false); toast(`${items.length} etiqueta${items.length === 1 ? '' : 's'} enviada${items.length === 1 ? '' : 's'} para a impressora.`); }
+        catch(e){ console.error(e); toast((e.message || String(e)) + ' Pode configurar a impressora nas etiquetas das encomendas ou usar o PDF.'); } finally{ b.disabled = false; } break; }
+      case 'pos-scan': { const t = await scanCode('Ler o código do artigo'); if (t) posCode(t); break; }
       case 'stock-order': stockOrderDlg(b.dataset.id, b.dataset.v); break;
       case 'restock': stockOrderDlg(b.dataset.id, b.dataset.v, +b.dataset.n || 1); break;
       case 'stock-adj': stockAdjustDlg(b.dataset.id, b.dataset.v || ''); break;
@@ -3563,9 +3839,7 @@ document.addEventListener('click', async e => {
         else { try{ await navigator.clipboard.writeText(msg); }catch(e){} }
         const fresh = cp(S.orders.find(x => x.id === o.id) || o); fresh.notices = [...(fresh.notices || []), {kind, via, at:new Date().toISOString()}]; await put('orders', fresh);
         closeDlg(); toast(via === 'copia' ? 'Mensagem copiada. Aviso registado.' : 'Aviso registado.'); render(); break; }
-      case 'pos-add': { const p = S.parts.find(x => x.id === b.dataset.id); if (!p) break; const vs = variantsOf(p);
-        if (!vs.length){ cartAdd(p); break; }
-        openDlg(p.name, `<div class="pos-vars">${vs.map(v => `<button type="button" class="btn" data-act="pos-addv" data-id="${p.id}" data-v="${v.id}">${esc(v.name)}<small>${stockQty(p.id, v.id)} em stock</small></button>`).join('')}</div>`, {submit:''}); break; }
+      case 'pos-add': { const p = S.parts.find(x => x.id === b.dataset.id); if (p) posPick(p); break; }
       case 'pos-addv': { const p = S.parts.find(x => x.id === b.dataset.id), v = variantsOf(p).find(x => x.id === b.dataset.v); closeDlg(); cartAdd(p, v); break; }
       case 'cart-inc': case 'cart-dec': { const l = CART.find(x => x.k === b.dataset.k); if (l){ l.qty += b.dataset.act === 'cart-inc' ? 1 : -1; if (l.qty <= 0) CART.splice(CART.indexOf(l), 1); } renderCart(); break; }
       case 'cart-clear': CART = []; renderCart(); break;
@@ -3723,7 +3997,7 @@ document.addEventListener('submit', async e => {
     if (lib.some(m => !m.name)){ toast('Dê um nome a cada material da biblioteca.'); return; }
     if (new Set(lib.map(m => m.name.toUpperCase())).size < lib.length){ toast('Há dois materiais com o mesmo nome na biblioteca.'); return; }
     const mp = {...s.matPrices}; lib.forEach(m => { if (m.id === m.type) mp[m.type] = m.eurKg; });
-    try{ await putSettings({...s, company:val('s-company').trim() || 'Serras3D', docStyle:val('s-docstyle') || 'serras3d', remindDays:Math.max(1, Math.round(numv('s-remind') || 5)), kwh:numv('s-kwh'), labor:numv('s-labor'), margin:numv('s-margin'), failure:numv('s-failure'), vat:numv('s-vat'), low:numv('s-low'), delivery:numv('s-delivery'), payAdj:Math.min(100, Math.max(0, numv('s-payadj'))), purgeG:numv('s-purge'), packs:readStock('sp'), shopOn:$('#s-shopon').checked, shopDays:[0,1,2,3,4,5,6].filter(d => $('#s-day-' + d).checked), shopStart:val('s-shopa') || '09:00', shopEnd:val('s-shopb') || '19:00', matPrices:mp, materials:lib, cNif:val('s-nif').trim(), cPhone:val('s-phone').trim(), cEmail:val('s-email').trim(), cWeb:val('s-web').trim(), cAddress:val('s-address').trim(), cIban:val('s-iban').trim(), pdfColor:val('s-color') || '#0A7470', cond:val('s-cond').trim(), logo:st.logo !== undefined ? st.logo : (s.logo || '')}); st.logo = undefined; toast('Definições guardadas.'); }catch(err){}
+    try{ await putSettings({...s, company:val('s-company').trim() || 'Serras3D', docStyle:val('s-docstyle') || 'serras3d', remindDays:Math.max(1, Math.round(numv('s-remind') || 5)), minMargin:Math.max(0, Math.min(90, numv('s-minmargin'))), fixedCosts:readFixedCosts(), kwh:numv('s-kwh'), labor:numv('s-labor'), margin:numv('s-margin'), failure:numv('s-failure'), vat:numv('s-vat'), low:numv('s-low'), delivery:numv('s-delivery'), payAdj:Math.min(100, Math.max(0, numv('s-payadj'))), purgeG:numv('s-purge'), packs:readStock('sp'), shopOn:$('#s-shopon').checked, shopDays:[0,1,2,3,4,5,6].filter(d => $('#s-day-' + d).checked), shopStart:val('s-shopa') || '09:00', shopEnd:val('s-shopb') || '19:00', matPrices:mp, materials:lib, cNif:val('s-nif').trim(), cPhone:val('s-phone').trim(), cEmail:val('s-email').trim(), cWeb:val('s-web').trim(), cAddress:val('s-address').trim(), cIban:val('s-iban').trim(), pdfColor:val('s-color') || '#0A7470', cond:val('s-cond').trim(), logo:st.logo !== undefined ? st.logo : (s.logo || '')}); st.logo = undefined; toast('Definições guardadas.'); }catch(err){}
   }
 });
 document.addEventListener('input', e => {
@@ -3739,6 +4013,7 @@ document.addEventListener('change', e => {
   if (e.target.id === 'f-printer'){ st.repPrinter = e.target.value; render(); }
   if (e.target.id === 'f-part-client'){ st.partClient = e.target.value; render(); }
   if (e.target.id === 's-logo' && e.target.files[0]) readLogo(e.target.files[0]);
+  if (e.target.id === 'pos-fair'){ try{ localStorage.setItem('saleFair', e.target.value); }catch(_){} render(); }
   if (e.target.id === 'pos-event'){ try{ localStorage.setItem('saleEvent', e.target.value.trim()); }catch(_){} }
   if (e.target.id === 'pos-day'){ st.saleDay = e.target.value || today(); render(); }
   if (/-fileup$/.test(e.target.id) && e.target.files.length){ const fs = [...e.target.files]; e.target.value = ''; filesUpload(e.target.id.replace(/-fileup$/, ''), fs); }

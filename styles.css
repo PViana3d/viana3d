@@ -560,3 +560,9 @@ body.pub-mode{background:var(--bg);background-image:none}
 .pub-box{padding:14px 16px;border-radius:12px;background:var(--accent-soft);line-height:1.5}
 .pub-items{list-style:none;padding:0;margin:0;display:flex;flex-direction:column;gap:6px}
 .pub-items li{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid var(--line)}
+/* feiras, caixa e código */
+.pos-top{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;align-items:end;margin-bottom:14px}
+.pos-code{display:flex;gap:6px}.pos-code input{flex:1;min-width:0}
+.pos-cash{display:flex;gap:10px;align-items:center;justify-content:flex-end;flex-wrap:wrap;font-size:.88rem;padding-bottom:4px}
+.month-res{max-width:520px}
+@media (max-width:860px){.pos-top{grid-template-columns:1fr 1fr}.pos-cash{grid-column:1/-1;justify-content:space-between}.pos-code-f{grid-column:1/-1}}
