@@ -497,7 +497,7 @@ function expandArt(p, compFils, qty = 1){
   const comps = (p.comps || []).map(c => { const pp = S.parts.find(x => x.id === c.partId); if (!pp || isArt(pp)) return null;
     return withFils({id:c.id, partId:pp.id, desc:pp.name, ref:pp.ref || '', qty:+c.qty || 1, hours:+pp.hours || 0, laborH:+pp.laborH || 0, changes:+pp.changes || 0, purgeG:pp.purgeG ?? null, mats:cp(pp.mats || []), steps:cp(pp.steps || [])},
       compFils ? compFils(pp, (+c.qty || 1) * qty) : filsOf(pp)); }).filter(Boolean);
-  return {kind:'artigo', partId:p.id, desc:p.name, ref:p.ref || '', thumb:p.thumb || '', comps, mats:cp(p.mats || []), steps:cp(p.steps || []), costs:cp(p.costs || []), fixedPrice:p.fixedPrice ?? null};
+  return {kind:'artigo', partId:p.id, desc:p.name, ref:p.ref || '', thumb:p.thumb || '', comps, mats:cp(p.mats || []), steps:cp(p.steps || []), costs:cp(p.costs || []), fixedPrice:p.fixedPrice ?? null, vatRate:p.vatRate ?? null};
 }
 // preço definido no catálogo: peça (price) ou artigo com preço fixo (fixedPrice); no orçamento só o desconto o altera
 const fixedOf = it => isArt(it) ? it.fixedPrice : it.price;
@@ -527,20 +527,53 @@ function calcQuote(q){
     const failure = (material + purge + energy + machine) * fail, labor = ((+it.laborH || 0) + stepsMin(it) / 60) * rate;
     return {material, purge, stockMat, other:0, energy, machine, failure, labor, g, pg, h};
   };
+  // modo 'incl' (orçamentos novos): preços com IVA incluído, taxa por artigo; os antigos continuam sem IVA + IVA opcional
+  const incl = q.vatMode === 'incl', dv = +s.vat || 0, rateOf = it => incl ? (it.vatRate == null || it.vatRate === '' ? dv : +it.vatRate || 0) : 0;
   const lines = (q.items || []).map(it => {
-    const qty = Math.max(0, +it.qty || 0), u = unit(it);
-    const unitCost = u.material + u.purge + u.stockMat + u.other + u.energy + u.machine + u.failure + u.labor, unitPrice = hasFixed(it) ? +fixedOf(it) : unitCost * mk;
-    const gross = unitPrice * qty, disc = gross * Math.min(100, Math.max(0, +it.disc || 0)) / 100;
-    return {qty, grams:u.g * qty, purgeG:u.pg * qty, purge:u.purge * qty, stockMat:u.stockMat * qty, other:u.other * qty, hours:u.h * qty, material:u.material * qty, energy:u.energy * qty, machine:u.machine * qty, failure:u.failure * qty, labor:u.labor * qty, cost:unitCost * qty, unitCost, unitPrice, gross, disc, net:gross - disc};
+    const qty = Math.max(0, +it.qty || 0), u = unit(it), vr = rateOf(it), f = 1 + vr / 100;
+    const unitCost = u.material + u.purge + u.stockMat + u.other + u.energy + u.machine + u.failure + u.labor, unitPrice = hasFixed(it) ? +fixedOf(it) : unitCost * mk * f;
+    const gross = unitPrice * qty, disc = gross * Math.min(100, Math.max(0, +it.disc || 0)) / 100, net = gross - disc, netEx = net / f;
+    return {qty, grams:u.g * qty, purgeG:u.pg * qty, purge:u.purge * qty, stockMat:u.stockMat * qty, other:u.other * qty, hours:u.h * qty, material:u.material * qty, energy:u.energy * qty, machine:u.machine * qty, failure:u.failure * qty, labor:u.labor * qty, cost:unitCost * qty, unitCost, unitPrice, gross, disc, net, netEx, vatRate:vr, vat:net - netEx};
   });
   const sum = k => lines.reduce((a, l) => a + l[k], 0);
-  const extraLabor = (+q.laborH || 0) * rate, extraLaborPrice = extraLabor * mk, extras = +q.extras || 0;
+  const fd = incl ? 1 + dv / 100 : 1;
+  const extraLabor = (+q.laborH || 0) * rate, extraLaborPrice = extraLabor * mk * fd, extras = +q.extras || 0;
+  const shipping = Math.max(0, +q.shipping || 0), urgPct = Math.max(0, +q.urgPct || 0), urgency = sum('net') * urgPct / 100;
   const cost = sum('cost') + extraLabor + extras;
-  const gross = sum('gross') + extraLaborPrice + extras;
-  const discount = sum('disc'), net = gross - discount, profit = net - cost;
-  const vat = q.vat ? net * s.vat / 100 : 0;
-  return {lines, rate, other:sum('other'), purge:sum('purge'), purgeG:sum('purgeG'), stockMat:sum('stockMat'), material:sum('material'), energy:sum('energy'), machine:sum('machine'), failure:sum('failure'), labor:sum('labor') + extraLabor, extraLaborPrice, extras,
-    cost, gross, discount, net, profit, vat, total:r2(net + vat), grams:sum('grams'), hours:sum('hours')};
+  const discount = sum('disc'), addOns = extraLaborPrice + extras + shipping + urgency;
+  const gross = sum('gross') + addOns;
+  let net, vat, total, vatBy = {};
+  if (incl){
+    total = r2(sum('net') + addOns);
+    lines.forEach(l => { vatBy[l.vatRate] = (vatBy[l.vatRate] || 0) + l.vat; });
+    vatBy[dv] = (vatBy[dv] || 0) + addOns - addOns / fd;
+    Object.keys(vatBy).forEach(k => { vatBy[k] = r2(vatBy[k]); });
+    vat = r2(Object.values(vatBy).reduce((a, v) => a + v, 0)); net = r2(total - vat);
+  } else {
+    net = gross - discount; vat = q.vat ? net * dv / 100 : 0; total = r2(net + vat);
+    if (vat) vatBy[dv] = vat;
+  }
+  const profit = net - cost;
+  return {incl, lines, rate, other:sum('other'), purge:sum('purge'), purgeG:sum('purgeG'), stockMat:sum('stockMat'), material:sum('material'), energy:sum('energy'), machine:sum('machine'), failure:sum('failure'), labor:sum('labor') + extraLabor, extraLaborPrice, extras, shipping, urgPct, urgency,
+    cost, gross, discount, net, profit, vat, vatBy, total, grams:sum('grams'), hours:sum('hours')};
+}
+// linhas extra do orçamento (mão de obra, outros custos, portes, urgência) e quadro de totais, iguais no PDF, na página do cliente e no resumo
+function quoteExtras(c){
+  const r = [];
+  if (c.extraLaborPrice > .004) r.push({desc:'Mão de obra adicional', sub:'Preparação, acabamentos ou design', net:c.extraLaborPrice});
+  if (c.extras > .004) r.push({desc:'Outros custos', sub:'', net:c.extras});
+  if (c.urgency > .004) r.push({desc:`Taxa de urgência (${num(c.urgPct, c.urgPct % 1 ? 1 : 0)}%)`, sub:'Produção com prioridade', net:c.urgency});
+  if (c.shipping > .004) r.push({desc:'Portes de envio', sub:'', net:c.shipping});
+  return r;
+}
+function quoteTotals(c, q){
+  const t = [];
+  if (c.discount > .004){ t.push(['Subtotal', eur(c.gross)]); t.push(['Descontos', '-' + eur(c.discount)]); }
+  t.push(['Total sem IVA', eur(c.net)]);
+  const rates = Object.keys(c.vatBy || {}).map(Number).filter(k => Math.abs(c.vatBy[k]) > .004).sort((a, b) => b - a);
+  if (c.incl || q.vat) (rates.length ? rates : [settings().vat]).forEach(k => t.push([`IVA (${num(k, k % 1 ? 1 : 0)}%)`, eur(c.vatBy[k] || 0)]));
+  else t.push(['IVA', 'Não incluído']);
+  return {rows:t, label:c.incl || q.vat ? 'Total com IVA' : 'Total'};
 }
 const monthOf = d => (d || '').slice(0, 7);
 function jobsIn(month, printerId){ return S.jobs.filter(j => monthOf(j.date) === month && (!printerId || j.printerId === printerId)); }
@@ -757,7 +790,7 @@ function vSettings(){
     <div class="row">
       <div class="field"><label for="s-margin">Margem de lucro por defeito (%)</label><input id="s-margin" type="number" step="1" min="0" value="${s.margin}"></div>
       <div class="field"><label for="s-failure">Margem para falhas (%)</label><input id="s-failure" type="number" step="1" min="0" value="${s.failure}"><span class="hint">Aplicada a material, energia e desgaste.</span></div>
-      <div class="field"><label for="s-vat">IVA (%)</label><input id="s-vat" type="number" step="1" min="0" value="${s.vat}"></div>
+      <div class="field"><label for="s-vat">Taxa de IVA por omissão (%)</label><input id="s-vat" type="number" step="1" min="0" value="${s.vat}"></div>
       <div class="field"><label for="s-low">Alerta de stock baixo (g)</label><input id="s-low" type="number" step="10" min="0" value="${s.low}"></div>
       <div class="field"><label for="s-delivery">Prazo de entrega por defeito (dias úteis)</label><input id="s-delivery" type="number" step="1" min="0" value="${s.delivery}"></div>
       <div class="field"><label for="s-payadj">Pagamento na adjudicação por defeito (%)</label><input id="s-payadj" type="number" step="1" min="0" max="100" value="${s.payAdj}"><span class="hint">O resto paga-se na entrega.</span></div>
@@ -817,7 +850,7 @@ function vParts(){
     ${list.length ? `<div class="tbl-wrap"><table><thead><tr><th></th><th>Peça</th><th>Cliente</th><th>Material</th><th class="r">Filamento</th><th class="r">Impressão</th><th class="r">Mão de obra</th><th class="r">Preço</th><th></th></tr></thead><tbody>
       ${list.map(p => isArt(p) ? artListRow(p) : `<tr class="click" data-act="edit-part" data-id="${p.id}" tabindex="0"><td style="width:52px">${thumbImg(p.thumb)}</td><td><b>${esc(p.name)}</b>${p.ref ? `<br><small class="muted mono">${esc(p.ref)}</small>` : ''}</td><td>${esc(clientName(p) || 'Geral')}</td><td>${filsOf(p).length > 1 ? `<span class="sws">${filsOf(p).map(f => swatch(matHex(f.mat) || f.hex)).join('')}</span>` : ''}${esc(filsTypes(p) || '—')}${filsOf(p).length > 1 ? ` <small class="muted">(${filsOf(p).length} filamentos)</small>` : ''}</td><td class="r num">${num(sumG(filsOf(p)), 1)} g</td><td class="r num">${hm(p.hours)}</td><td class="r num">${p.laborH ? num(p.laborH * 60) + ' min' : '—'}</td><td class="r num">${hasFixed(p) ? `<b>${eur(p.price)}</b>` : `${eur(partPrice(p))}<br><small class="warn-txt">calculado · sem preço</small>`}</td>
         <td class="r" style="white-space:nowrap"><button class="btn ghost sm" data-act="art-from-part" data-id="${p.id}">Criar artigo</button><button class="btn ghost sm danger" data-act="del" data-col="parts" data-id="${p.id}">Eliminar</button></td></tr>`).join('')}
-    </tbody></table></div><p class="muted" style="margin:0;font-size:.82rem">Preço de venda por unidade, sem IVA. No orçamento entra este preço e só o desconto o altera. Peças sem preço definido usam o cálculo pelo custo (margens das Definições).</p>`
+    </tbody></table></div><p class="muted" style="margin:0;font-size:.82rem">Preço de venda por unidade, com IVA incluído. No orçamento entra este preço e só o desconto o altera. Peças sem preço definido usam o cálculo pelo custo (margens das Definições).</p>`
     : `<div class="empty">${S.parts.length ? 'Nenhuma peça corresponde à pesquisa.' : 'Ainda não tem peças no catálogo. Crie uma à mão ou importe ficheiros G-code.'}<div class="actions"><button class="btn" data-act="import-parts">Importar G-code</button><button class="btn" data-act="new-part">Nova peça</button></div></div>`}`;
 }
 function vClients(){
@@ -1431,8 +1464,7 @@ function quotePdf(jsPDF, q){
     const sub = [it.ref ? 'Ref. ' + it.ref : '', (() => { const ms = [...new Set(filsOf(it).map(f => clientMat(f.mat)).filter(Boolean))]; return ms.length ? (ms.length > 1 ? 'Materiais: ' : 'Material: ') + ms.join(', ') : ''; })()].filter(Boolean).join('  ·  ');
     return {thumb:it.thumb, title:it.desc || 'Peça', sub, qty:String(it.qty), unit:eur(l.unitPrice), disc:l.disc ? `${num(it.disc, it.disc % 1 ? 1 : 0)}%` : '—', discSub:l.disc ? '-' + eur(l.disc) : '', total:eur(l.net)};
   });
-  if (c.extraLaborPrice > 0.004) rows.push({title:'Mão de obra adicional', sub:'Preparação, acabamentos ou design', qty:'', unit:'', disc:'', total:eur(c.extraLaborPrice)});
-  if (c.extras > 0.004) rows.push({title:'Outros custos', sub:'', qty:'', unit:'', disc:'', total:eur(c.extras)});
+  quoteExtras(c).forEach(x => rows.push({title:x.desc, sub:x.sub, qty:'', unit:'', disc:'', total:eur(x.net)}));
   header();
   const dw = cols.find(x => x.k === 'desc');
   rows.forEach((r, i) => {
@@ -1456,10 +1488,7 @@ function quotePdf(jsPDF, q){
   y += 7;
 
   // totais (direita) e observações (esquerda)
-  const tot = [['Subtotal', eur(c.gross)]];
-  if (c.discount > 0.004) tot.push(['Descontos', '-' + eur(c.discount)]);
-  tot.push(['Total sem IVA', eur(c.net)]);
-  tot.push(q.vat ? [`IVA (${num(s.vat)}%)`, eur(c.vat)] : ['IVA', 'Não incluído']);
+  const QT = quoteTotals(c, q), tot = QT.rows;
   const tH = tot.length * 6 + 14;
   font(9); const notes = q.notes ? wrap(q.notes, 92) : [];
   if (y + Math.max(tH, notes.length * 4 + 8) > BOTTOM){ doc.addPage(); y = M; }
@@ -1467,7 +1496,7 @@ function quotePdf(jsPDF, q){
   tot.forEach(([k, v], i) => { font(9, 'normal', grey); T(k, tx, y + 4 + i * 6); font(9.5, k === 'Descontos' ? 'normal' : 'normal'); T(v, W - M, y + 4 + i * 6, {align:'right'}); });
   const by = y + tot.length * 6 + 1.5;
   doc.setFillColor(...acc); doc.roundedRect(tx - 3, by, 81, 11, 1.5, 1.5, 'F');
-  font(10, 'bold', [255, 255, 255]); T(q.vat ? 'Total com IVA' : 'Total', tx, by + 7.2); font(13, 'bold', [255, 255, 255]); T(eur(c.total), W - M - 2, by + 7.4, {align:'right'});
+  font(10, 'bold', [255, 255, 255]); T(QT.label, tx, by + 7.2); font(13, 'bold', [255, 255, 255]); T(eur(c.total), W - M - 2, by + 7.4, {align:'right'});
   if (notes.length){ font(7.5, 'bold', acc); T('OBSERVAÇÕES', M, y + 4); font(9, 'normal'); notes.forEach((t, i) => doc.text(t, M, y + 9.5 + i * 4.2)); }
   y = Math.max(by + 11, y + 9.5 + notes.length * 4.2) + 8;
 
@@ -1506,11 +1535,11 @@ function quoteSnap(q){
   const s = settings(), c = calcQuote(q), ps = paySplit(q, c.total), cl = S.clients.find(x => x.id === q.clientId);
   const lines = (q.items || []).map((it, i) => { const l = c.lines[i] || {}; const ms = [...new Set(filsOf(it).map(f => clientMat(f.mat)).filter(Boolean))];
     return {desc:it.desc || 'Peça', ref:it.ref || '', mats:ms.join(', '), qty:+it.qty || 1, unit:r2(l.unitPrice || 0), disc:+it.disc || 0, net:r2(l.net || 0)}; });
-  if (c.extraLaborPrice > .004) lines.push({desc:'Mão de obra adicional', ref:'', mats:'', qty:1, unit:r2(c.extraLaborPrice), disc:0, net:r2(c.extraLaborPrice)});
-  if (c.extras > .004) lines.push({desc:'Outros custos', ref:'', mats:'', qty:1, unit:r2(c.extras), disc:0, net:r2(c.extras)});
+  quoteExtras(c).forEach(x => lines.push({desc:x.desc, ref:'', mats:'', qty:1, unit:r2(x.net), disc:0, net:r2(x.net)}));
+  const QT = quoteTotals(c, q);
   return {number:q.number, date:q.date, validUntil:addDaysStr(q.date, q.validity), deliveryDays:+q.deliveryDays || 0, client:clientName(q), clientNif:cl ? cl.nif || '' : '',
     company:{name:s.company, nif:s.cNif, address:s.cAddress, email:s.cEmail, phone:s.cPhone, web:s.cWeb, color:s.pdfColor, logo:(s.logo || '').length < 120000 ? s.logo || '' : ''},
-    lines, gross:r2(c.gross), discount:r2(c.discount), net:r2(c.net), vat:q.vat ? r2(c.vat) : null, vatPct:s.vat, total:c.total, pAdj:ps.pAdj, adj:ps.adj, pEnt:ps.pEnt, ent:ps.ent,
+    lines, gross:r2(c.gross), discount:r2(c.discount), net:r2(c.net), vat:q.vat || c.incl ? r2(c.vat) : null, vatPct:s.vat, incl:c.incl, tot:QT.rows, totLabel:QT.label, total:c.total, pAdj:ps.pAdj, adj:ps.adj, pEnt:ps.pEnt, ent:ps.ent,
     notes:q.notes || '', cond:condText(), iban:s.cIban || ''};
 }
 async function quoteLink(q){
@@ -1560,7 +1589,7 @@ async function publicQuote(token){
     <div class="tbl-wrap"><table><thead><tr><th>Descrição</th><th class="r">Qtd.</th><th class="r">Preço unit.</th><th class="r">Desc.</th><th class="r">Total</th></tr></thead><tbody>
       ${q.lines.map(l => `<tr><td><b>${esc(l.desc)}</b>${l.ref || l.mats ? `<br><small class="muted">${esc([l.ref ? 'Ref. ' + l.ref : '', l.mats].filter(Boolean).join(' · '))}</small>` : ''}</td><td class="r num">${l.qty}</td><td class="r num">${pubEur(l.unit)}</td><td class="r num">${l.disc ? num(l.disc, 1) + '%' : '—'}</td><td class="r num"><b>${pubEur(l.net)}</b></td></tr>`).join('')}
     </tbody></table></div>
-    <div class="pub-tot">${q.discount > .004 ? `<div><span>Subtotal</span><span class="num">${pubEur(q.gross)}</span></div><div><span>Descontos</span><span class="num">-${pubEur(q.discount)}</span></div>` : ''}<div><span>Total sem IVA</span><span class="num">${pubEur(q.net)}</span></div><div><span>IVA${q.vat != null ? ` (${num(q.vatPct)}%)` : ''}</span><span class="num">${q.vat != null ? pubEur(q.vat) : 'Não incluído'}</span></div><div class="big"><span>Total</span><span class="num">${pubEur(q.total)}</span></div></div>
+    <div class="pub-tot">${q.tot ? q.tot.map(([k, v]) => `<div><span>${esc(k)}</span><span class="num">${esc(v)}</span></div>`).join('') : `${q.discount > .004 ? `<div><span>Subtotal</span><span class="num">${pubEur(q.gross)}</span></div><div><span>Descontos</span><span class="num">-${pubEur(q.discount)}</span></div>` : ''}<div><span>Total sem IVA</span><span class="num">${pubEur(q.net)}</span></div><div><span>IVA${q.vat != null ? ` (${num(q.vatPct)}%)` : ''}</span><span class="num">${q.vat != null ? pubEur(q.vat) : 'Não incluído'}</span></div>`}<div class="big"><span>${esc(q.totLabel || 'Total')}</span><span class="num">${pubEur(q.total)}</span></div></div>
     ${q.notes ? `<section><h3>Observações</h3><p>${esc(q.notes).replace(/\n/g, '<br>')}</p></section>` : ''}
     <section><h3>Pagamento</h3><p>${esc(payLine)}${q.iban ? `<br>Transferência bancária para o IBAN <span class="mono">${esc(q.iban)}</span>.` : ''}</p>${q.cond ? `<p class="muted">${esc(q.cond).replace(/\n/g, '<br>')}</p>` : ''}</section>
     <div id="pub-state">${state}</div>
@@ -1646,8 +1675,7 @@ function orderPdf(jsPDF, o){
   const rows = (o.items || []).map(it => { const i = q ? (q.items || []).findIndex(x => x.id === it.id) : -1, l = i >= 0 ? c.lines[i] : null;
     const ms = [...new Set(filsOf(it).map(f => clientMat(f.mat)).filter(Boolean))];
     return [{t:it.desc || 'Peça', sub:[it.ref ? 'Ref. ' + it.ref : '', ms.length ? (ms.length > 1 ? 'Materiais: ' : 'Material: ') + ms.join(', ') : ''].filter(Boolean).join('  ·  ')}, String(it.qty), l ? eur(l.net / Math.max(1, l.qty)) : '—', l ? {t:eur(l.net), bold:true} : '—']; });
-  if (c && c.extraLaborPrice > .004) rows.push([{t:'Mão de obra adicional'}, '', '', {t:eur(c.extraLaborPrice), bold:true}]);
-  if (c && c.extras > .004) rows.push([{t:'Outros custos'}, '', '', {t:eur(c.extras), bold:true}]);
+  if (c) quoteExtras(c).forEach(x => rows.push([{t:x.desc}, '', '', {t:eur(x.net), bold:true}]));
   k.table([{label:'Descrição'}, {label:'Qtd.', w:16, a:'right'}, {label:'Preço unit.', w:28, a:'right'}, {label:'Total', w:30, a:'right'}], rows);
   // totais
   const {doc, W, M} = k, tx = W - M - 78, net = +o.net || (c ? c.net : 0), vat = r2(m.total - net);
@@ -2581,13 +2609,17 @@ function clientForm(c, after){
 /* ---------- peças ---------- */
 function partPrice(p){
   const s = settings();
-  return calcQuote({priceRef:'lib', printerId:(S.printers[0] || {}).id, failure:s.failure, margin:s.margin, laborRate:s.labor, items:[{...(isArt(p) ? expandArt(p) : p), qty:1, disc:0}]}).net;
+  return calcQuote({priceRef:'lib', vatMode:'incl', printerId:(S.printers[0] || {}).id, failure:s.failure, margin:s.margin, laborRate:s.labor, items:[{...(isArt(p) ? expandArt(p) : p), qty:1, disc:0}]}).lines[0].net;
 }
-// custo e preço sugerido (custo + margem das Definições), ignorando o preço definido
+// taxa de IVA de uma peça/artigo (a das Definições se não tiver uma própria)
+const vatOf = p => p && p.vatRate != null && p.vatRate !== '' ? +p.vatRate : +settings().vat || 0;
+// custo e preço sugerido com IVA (custo + margem das Definições + IVA), ignorando o preço definido
 function partCalc(p){
-  const l = calcQuote({priceRef:'lib', printerId:(S.printers[0] || {}).id, failure:settings().failure, margin:settings().margin, laborRate:settings().labor, items:[{...p, price:null, qty:1, disc:0}]}).lines[0];
-  return {cost:l.unitCost, price:l.unitPrice};
+  const l = calcQuote({priceRef:'lib', vatMode:'incl', printerId:(S.printers[0] || {}).id, failure:settings().failure, margin:settings().margin, laborRate:settings().labor, items:[{...p, price:null, qty:1, disc:0}]}).lines[0];
+  return {cost:l.unitCost, price:l.unitPrice, rate:l.vatRate};
 }
+// lucro de um preço com IVA: tira o IVA e o custo
+const profitOf = (priceIncl, cost, rate) => priceIncl / (1 + (+rate || 0) / 100) - cost;
 function partForm(p, opts = {}){
   const isNew = !p, s = settings();
   if (p){ p = cp(p); p.fils = libFils(filsOf(p)); }
@@ -2606,12 +2638,12 @@ function partForm(p, opts = {}){
     <div class="field"><label>Passos de acabamento (opcional)</label>${stepsEditor('pt', p.steps)}<span class="hint">Ex.: remover suportes, lixar, pintar. O tempo entra no custo da mão de obra e os passos são assinalados na encomenda.</span></div>
     <div class="field"><label>Materiais do stock por unidade</label>${stockEditor('pt', p.mats)}<span class="hint">Ex.: ímanes, parafusos, insertos. Entram no custo do orçamento e são descontados do stock quando regista a impressão.</span></div>
     ${F('pt-notes', 'Notas', `<textarea id="pt-notes" placeholder="ex.: Imprimir deitada, com suportes">${esc(p.notes)}</textarea>`)}
-    <div class="price-box"><div class="row">${F('pt-sell', 'Preço de venda por unidade (€, sem IVA)', inp('pt-sell', p.price ?? '', 'number', 'min="0" step="0.01"'))}<div class="field"><label>&nbsp;</label><button type="button" class="btn" data-act="pt-sugg">Usar o preço sugerido</button></div></div>
+    <div class="price-box"><div class="row">${F('pt-sell', 'Preço de venda por unidade (€, com IVA)', inp('pt-sell', p.price ?? '', 'number', 'min="0" step="0.01"'))}${F('pt-vat', 'Taxa de IVA (%)', inp('pt-vat', vatOf(p), 'number', 'min="0" max="100" step="1" style="max-width:110px"'))}<div class="field"><label>&nbsp;</label><button type="button" class="btn" data-act="pt-sugg">Usar o preço sugerido</button></div></div>
       <p class="muted" style="margin:0" id="pt-calc"></p></div>`,
   {input: () => { filsUpdated('pt'); const n = readPart(); $('#pt-purge-w').hidden = readFils('pt').filter(f => f.mat).length < 2 && !n.changes; $('#pt-purge').textContent = `${num(purgeOf(n), 1)} g`;
     const c = partCalc(n), pr = n.price;
     $('#pt-sell').placeholder = `Sugestão: ${num(c.price, 2)}`;
-    $('#pt-calc').innerHTML = `Custo por unidade: <b class="num">${eur(c.cost)}</b> · preço sugerido com a margem de ${num(s.margin)}%: <b class="num">${eur(c.price)}</b>${pr != null ? ` · com o seu preço o lucro é <b class="num ${pr < c.cost ? 'neg-txt' : ''}">${eur(pr - c.cost)}</b>${pr > 0 ? ` (${num((pr - c.cost) / pr * 100, 1)}%)` : ''}` : ''}. No orçamento entra o preço de venda; só o desconto o altera.`; },
+    $('#pt-calc').innerHTML = `Custo por unidade: <b class="num">${eur(c.cost)}</b> · preço sugerido com a margem de ${num(s.margin)}% e IVA de ${num(c.rate)}%: <b class="num">${eur(c.price)}</b>${pr != null ? (pf => ` · o seu preço sem IVA é <b class="num">${eur(pr / (1 + c.rate / 100))}</b> e o lucro é <b class="num ${pf < 0 ? 'neg-txt' : ''}">${eur(pf)}</b>${pr > 0 ? ` (${num(pf / (pr / (1 + c.rate / 100)) * 100, 1)}% do preço sem IVA)` : ''}`)(profitOf(pr, c.cost, c.rate)) : ''}. No orçamento entra o preço de venda; só o desconto o altera.`; },
    handler: async () => {
     const n = readPart();
     if (!n.name){ toast('Indique o nome da peça.'); return; }
@@ -2621,7 +2653,7 @@ function partForm(p, opts = {}){
     if (opts.after) opts.after(n);
   }});
   partForm.read = () => readPart();
-  function readPart(){ return withFils({...p, name:val('pt-name').trim(), ref:val('pt-ref').trim(), clientId:val('pt-client'), hours:readHM('pt'), laborH:r2(numv('pt-labor') / 60), changes:Math.max(0, Math.round(numv('pt-chg'))), purgeG:r2(numv('pt-pg')), mats:readStock('pt'), steps:readSteps('pt'), price:val('pt-sell') === '' ? null : r2(numv('pt-sell')), notes:val('pt-notes').trim()}, readFils('pt').filter(f => f.mat)); }
+  function readPart(){ return withFils({...p, name:val('pt-name').trim(), ref:val('pt-ref').trim(), clientId:val('pt-client'), hours:readHM('pt'), laborH:r2(numv('pt-labor') / 60), changes:Math.max(0, Math.round(numv('pt-chg'))), purgeG:r2(numv('pt-pg')), mats:readStock('pt'), steps:readSteps('pt'), price:val('pt-sell') === '' ? null : r2(numv('pt-sell')), vatRate:val('pt-vat') === '' ? +s.vat : Math.max(0, numv('pt-vat')), notes:val('pt-notes').trim()}, readFils('pt').filter(f => f.mat)); }
   onGcode = r => {
     if (!val('pt-name').trim() || $('#pt-name').dataset.fromGcode){ $('#pt-name').value = r.name; $('#pt-name').dataset.fromGcode = '1'; }
     if (r.fils && r.fils.length) setFils('pt', gcodeFils(r, 'mat'));
@@ -2645,19 +2677,19 @@ function artigoForm(p, opts = {}){
     <div class="field"><label>Materiais e consumíveis do stock por artigo</label>${stockEditor('ar', p.mats)}<span class="hint">Colas, tintas, iluminação, parafusos… na unidade do stock (ml, g, un.). Saem do stock quando a montagem fica concluída.</span></div>
     <div class="field"><label>Passos de acabamento e montagem</label>${stepsEditor('ar', p.steps)}<span class="hint">Cada passo é assinalado na encomenda e o tempo entra no custo. Sem passos, a encomenda pede só "Montagem".</span></div>
     <div class="field"><label>Outros custos por artigo</label><div class="items" id="ar-costs">${(p.costs || []).map(costRow).join('')}</div><div class="srow-add"><button type="button" class="btn sm" data-act="add-cost">Adicionar custo</button></div><span class="hint">O que não controla em stock, ex.: uma peça comprada de propósito.</span></div>
-    <div class="row"><div class="field"><label for="ar-pmode">Preço de venda</label>${sel('ar-pmode', [['calc', 'Calculado (custo + margem)'], ['fixed', 'Preço fixo']], fixed ? 'fixed' : 'calc')}</div><div class="field" id="ar-fixed-w"><label for="ar-fixed">Preço fixo por artigo (€, sem IVA)</label>${inp('ar-fixed', fixed ? p.fixedPrice : '', 'number', 'min="0" step="0.01"')}</div></div>
+    <div class="row"><div class="field"><label for="ar-pmode">Preço de venda</label>${sel('ar-pmode', [['calc', 'Calculado (custo + margem)'], ['fixed', 'Preço fixo']], fixed ? 'fixed' : 'calc')}</div><div class="field" id="ar-fixed-w"><label for="ar-fixed">Preço fixo por artigo (€, com IVA)</label>${inp('ar-fixed', fixed ? p.fixedPrice : '', 'number', 'min="0" step="0.01"')}</div>${F('ar-vat', 'Taxa de IVA (%)', inp('ar-vat', vatOf(p), 'number', 'min="0" max="100" step="1"'))}</div>
     <div class="sum art-sum" id="ar-sum"></div>
     ${imgPicker('ar', p.img, ((p.comps || []).map(c => S.parts.find(x => x.id === c.partId)).find(x => x && x.thumb) || {}).thumb || '')}
     ${F('ar-notes', 'Notas', `<textarea id="ar-notes" placeholder="ex.: Colar a base antes de pintar">${esc(p.notes || '')}</textarea>`)}`,
   {wide:true, input: () => {
     $('#ar-fixed-w').hidden = val('ar-pmode') !== 'fixed';
     const n = read(), e = expandArt(n), t = artTotals(e), L = (l, v, cls = '') => `<div class="l ${cls}"><span>${l}</span><span>${v}</span></div>`;
-    const c = calcQuote({priceRef:'lib', printerId:(S.printers[0] || {}).id, failure:s.failure, margin:s.margin, laborRate:s.labor, items:[{...e, qty:1, disc:0}]}), l = c.lines[0];
+    const c = calcQuote({priceRef:'lib', vatMode:'incl', printerId:(S.printers[0] || {}).id, failure:s.failure, margin:s.margin, laborRate:s.labor, items:[{...e, qty:1, disc:0}]}), l = c.lines[0], ex = l.unitPrice / (1 + l.vatRate / 100), pf = ex - l.unitCost;
     const print = l.material + l.purge + l.energy + l.machine + l.failure + e.comps.reduce((a, x) => a + stockCostOf(x.mats) * x.qty, 0);
     const smin = stepsMin(e) + e.comps.reduce((a, x) => a + (stepsMin(x) + (+x.laborH || 0) * 60) * x.qty, 0);
-    $('#ar-sum').innerHTML = `<div class="eyebrow">Por artigo (margens das Definições, sem IVA)</div>
+    $('#ar-sum').innerHTML = `<div class="eyebrow">Por artigo (margens das Definições)</div>
       ${L(`Peças impressas (${e.comps.reduce((a, x) => a + x.qty, 0)} · ${num(t.g, 1)} g · ${hm(t.h)})`, eur(print))}${L('Materiais do stock', eur(stockCostOf(e.mats)))}${L(`Mão de obra (${smin} min)`, eur(l.labor))}${costsOf(e) ? L('Outros custos', eur(costsOf(e))) : ''}
-      ${L('<b>Custo</b>', `<b>${eur(l.unitCost)}</b>`, 'tot')}${L(hasFixed(e) ? 'Preço fixo' : `Preço (margem ${num(s.margin)}%)`, `<b>${eur(l.unitPrice)}</b>`)}${L('Lucro por artigo', `${eur(l.unitPrice - l.unitCost)}${l.unitPrice > 0 ? ` (${num((l.unitPrice - l.unitCost) / l.unitPrice * 100, 1)}% do preço)` : ''}`, l.unitPrice < l.unitCost ? 'neg' : '')}`;
+      ${L('<b>Custo</b>', `<b>${eur(l.unitCost)}</b>`, 'tot')}${L(hasFixed(e) ? 'Preço fixo, com IVA' : `Preço com IVA (margem ${num(s.margin)}%)`, `<b>${eur(l.unitPrice)}</b>`)}${L(`Sem IVA (IVA ${num(l.vatRate)}%: ${eur(l.unitPrice - ex)})`, eur(ex), 'sub')}${L('Lucro por artigo', `${eur(pf)}${ex > 0 ? ` (${num(pf / ex * 100, 1)}% do preço sem IVA)` : ''}`, pf < 0 ? 'neg' : '')}`;
   },
   handler: async () => {
     const n = read();
@@ -2673,7 +2705,7 @@ function artigoForm(p, opts = {}){
       comps:[...document.querySelectorAll('#ar-comps .comp-row')].map(r => ({id:r.dataset.r, partId:val('ar-cp-' + r.dataset.r), qty:Math.max(1, Math.round(numv('ar-cq-' + r.dataset.r)))})).filter(c => c.partId),
       mats:readStock('ar'), steps:readSteps('ar'),
       costs:[...document.querySelectorAll('#ar-costs .cost-row')].map(r => ({desc:val('ar-kd-' + r.dataset.r).trim(), eur:r2(numv('ar-ke-' + r.dataset.r))})).filter(c => c.desc || c.eur),
-      fixedPrice:val('ar-pmode') === 'fixed' && val('ar-fixed') !== '' ? r2(numv('ar-fixed')) : null, notes:val('ar-notes').trim()};
+      fixedPrice:val('ar-pmode') === 'fixed' && val('ar-fixed') !== '' ? r2(numv('ar-fixed')) : null, vatRate:val('ar-vat') === '' ? +s.vat : Math.max(0, numv('ar-vat')), notes:val('ar-notes').trim()};
   }
 }
 function partFromGcode(r, clientId){
@@ -2694,7 +2726,7 @@ function importPartsDlg(){
 const clientName = o => (S.clients.find(c => c.id === o.clientId) || {}).name || o.client || '';
 function quoteForm(q, opts = {}){
   const s = settings(), isNew = !q;
-  q = q ? cp(q) : {id:uid(), priceRef:'lib', number:nextQuoteNumber(), clientId:opts.clientId || '', client:'', date:today(), validity:15, deliveryDays:s.delivery, status:'rascunho', printerId:(S.printers[0] || {}).id || '', items:[], laborRate:s.labor, laborH:0, extras:0, failure:s.failure, margin:s.margin, vat:true, notes:''};
+  q = q ? cp(q) : {id:uid(), priceRef:'lib', number:nextQuoteNumber(), clientId:opts.clientId || '', client:'', date:today(), validity:15, deliveryDays:s.delivery, status:'rascunho', printerId:(S.printers[0] || {}).id || '', items:[], laborRate:s.labor, laborH:0, extras:0, shipping:0, urgPct:0, failure:s.failure, margin:s.margin, vat:true, vatMode:'incl', notes:''};
   if (q.laborRate == null || q.laborRate === '') q.laborRate = s.labor;
   // cópia fixa de cada peça no orçamento (para o valor não mudar sozinho se a peça for alterada)
   (q.items || []).forEach(it => { const pp = it.partId && S.parts.find(x => x.id === it.partId); if (pp) it.thumb = pp.thumb || ''; });
@@ -2724,7 +2756,7 @@ function quoteForm(q, opts = {}){
     <button type="button" class="btn ghost" data-act="rm-row" aria-label="Remover peça">✕</button></div>`;
   // filamentos da peça; os genéricos passam para a bobine mais parecida (material e cor) com stock
   const partFils = (p, qty) => filsOf(p).map(f => { if (f.mat && f.mat.startsWith('m:')){ const lib = (libFind(f.mat.slice(2)) || {}).id || f.mat.slice(2); const sp = bestSpool(matType(f.mat), f.hex, f.grams * qty, lib); if (sp) return {mat:'s:' + sp.id, grams:f.grams, hex:f.hex, lib}; return {mat:f.mat, grams:f.grams, hex:f.hex, lib}; } return {mat:f.mat, grams:f.grams, hex:f.hex}; });
-  const itemFromPart = (p, qty = 1) => isArt(p) ? {...expandArt(p, partFils, qty), id:uid(), qty, disc:0} : withFils({id:uid(), partId:p.id, desc:p.name, ref:p.ref || '', hours:+p.hours || 0, laborH:+p.laborH || 0, changes:+p.changes || 0, purgeG:p.purgeG ?? null, mats:cp(p.mats || []), steps:cp(p.steps || []), price:p.price ?? null, thumb:p.thumb || '', qty, disc:0}, partFils(p, qty));
+  const itemFromPart = (p, qty = 1) => isArt(p) ? {...expandArt(p, partFils, qty), id:uid(), qty, disc:0} : withFils({id:uid(), partId:p.id, desc:p.name, ref:p.ref || '', hours:+p.hours || 0, laborH:+p.laborH || 0, changes:+p.changes || 0, purgeG:p.purgeG ?? null, mats:cp(p.mats || []), steps:cp(p.steps || []), price:p.price ?? null, vatRate:p.vatRate ?? null, thumb:p.thumb || '', qty, disc:0}, partFils(p, qty));
   const addItem = it => { filsOf(it).forEach(f => ensureOpt(f.mat)); snap[it.id] = it; const w = document.createElement('div'); w.innerHTML = itemRow(it); $('#q-items').append(w.firstElementChild); $('#q-empty').hidden = true; };
   quoteForm.addPart = (pid, qty) => { const p = S.parts.find(x => x.id === pid); if (p){ addItem(itemFromPart(p, qty)); onInput && onInput(); } };
   quoteForm.refreshItem = id => {
@@ -2744,7 +2776,7 @@ function quoteForm(q, opts = {}){
   const read = () => {
     const cid = val('q-client');
     return {...q, number:val('q-number').trim(), clientId:cid === '__new' || cid === '__legacy' ? '' : cid, client:cid === '__new' ? val('qc-name').trim() : cid === '__legacy' ? q.client : clientName({clientId:cid}), date:val('q-date'), validity:numv('q-validity'), deliveryDays:Math.round(numv('q-delivery')), payAdj:Math.min(100, Math.max(0, numv('q-adj'))), status:val('q-status'), printerId:val('q-printer'),
-      laborRate:numv('q-rate'), laborH:numv('q-labor'), extras:numv('q-extras'), failure:numv('q-failure'), margin:numv('q-margin'), vat:$('#q-vat').checked, notes:val('q-notes').trim(),
+      laborRate:numv('q-rate'), laborH:numv('q-labor'), extras:numv('q-extras'), shipping:Math.max(0, numv('q-ship')), urgPct:Math.max(0, numv('q-urg')), failure:numv('q-failure'), margin:numv('q-margin'), vat:q.vatMode === 'incl' ? true : $('#q-vat').checked, notes:val('q-notes').trim(),
       items:[...document.querySelectorAll('#q-items .qitem')].map(r => { const id = r.dataset.id; if (isArt(snap[id])) return {...snap[id], id, qty:Math.max(1, Math.round(numv('i-q-' + id))), disc:Math.min(100, Math.max(0, numv('i-x-' + id)))}; const fl = filsOf(snap[id]).map((f, k) => { const m = val(`i-m-${id}-${k}`) || f.mat; return {mat:m, grams:f.grams, hex:f.hex, ...(f.lib ? {lib:f.lib} : {})}; }); return withFils({...snap[id], id, qty:Math.max(1, Math.round(numv('i-q-' + id))), disc:Math.min(100, Math.max(0, numv('i-x-' + id)))}, fl); })};
   };
   quoteForm.read = read;
@@ -2759,10 +2791,12 @@ function quoteForm(q, opts = {}){
       <p class="hint muted" style="margin:0">No orçamento só entram artigos compostos. As peças que os formam aparecem ao planear a produção. Para vender uma peça sozinha, use "Criar artigo" na lista de peças.</p>
       <div class="items" id="q-items">${(q.items || []).map(itemRow).join('')}</div>
       <div class="empty" id="q-empty" ${(q.items || []).length ? 'hidden' : ''}>Escolha artigos do catálogo para montar o orçamento.</div>
-      <div class="row">${F('q-rate', 'Mão de obra (€/hora)', inp('q-rate', q.laborRate, 'number', 'min="0" step="0.5"'))}${F('q-labor', 'Mão de obra adicional (h)', inp('q-labor', q.laborH || 0, 'number', 'min="0" step="0.25"'))}${F('q-extras', 'Extras (€)', inp('q-extras', q.extras, 'number', 'min="0" step="0.01"'))}</div>
+      <div class="row">${F('q-rate', 'Mão de obra (€/hora)', inp('q-rate', q.laborRate, 'number', 'min="0" step="0.5"'))}${F('q-labor', 'Mão de obra adicional (h)', inp('q-labor', q.laborH || 0, 'number', 'min="0" step="0.25"'))}${F('q-extras', q.vatMode === 'incl' ? 'Extras (€, com IVA)' : 'Extras (€)', inp('q-extras', q.extras, 'number', 'min="0" step="0.01"'))}</div>
       <div class="row">${F('q-failure', 'Margem p/ falhas (%)', inp('q-failure', q.failure, 'number', 'min="0" step="1"'))}${F('q-margin', 'Margem de lucro (%)', inp('q-margin', q.margin, 'number', 'min="0" step="1"'))}</div>
       <p class="hint muted" style="margin:-4px 0 0">As margens só se aplicam às peças sem preço definido e à mão de obra adicional. As peças com preço no catálogo entram com esse preço (só o desconto o altera).</p>
-      <label class="check"><input type="checkbox" id="q-vat" ${q.vat ? 'checked' : ''}> Incluir IVA (${num(s.vat)}%)</label>
+      <div class="row">${F('q-ship', 'Portes de envio (€, com IVA)', inp('q-ship', q.shipping || 0, 'number', 'min="0" step="0.01"'))}${F('q-urg', 'Taxa de urgência (%)', inp('q-urg', q.urgPct || 0, 'number', 'min="0" step="1"'))}</div>
+      <p class="hint muted" style="margin:-4px 0 0">Os portes e a urgência aparecem ao cliente como linhas próprias. A urgência é uma percentagem sobre os artigos (depois dos descontos).</p>
+      ${q.vatMode === 'incl' ? `<p class="hint" style="margin:0">Preços com IVA incluído (taxa de cada artigo; por omissão ${num(s.vat)}%).</p>` : `<label class="check"><input type="checkbox" id="q-vat" ${q.vat ? 'checked' : ''}> Incluir IVA (${num(s.vat)}%) <small class="muted">— orçamento antigo, com preços sem IVA</small></label>`}
       <div class="pay-box"><div class="row">${F('q-adj', 'Pagamento na adjudicação (%)', inp('q-adj', q.payAdj ?? s.payAdj, 'number', 'min="0" max="100" step="1"'))}<div class="field"><label>Na entrega</label><div class="pay-ent" id="q-ent"></div></div></div>
         <div class="chips">${[[50, '50 / 50'], [30, '30 / 70'], [100, 'Tudo na adjudicação'], [0, 'Tudo na entrega']].map(([v, l]) => `<button type="button" class="chip" data-act="pay-preset" data-v="${v}">${l}</button>`).join('')}</div></div>
       ${F('q-notes', 'Notas para o cliente', `<textarea id="q-notes" placeholder="ex.: Inclui pintura; portes por conta do cliente">${esc(q.notes)}</textarea>`)}
@@ -2777,7 +2811,7 @@ function quoteForm(q, opts = {}){
     const n = read(), c = calcQuote(n), L = (l, v, cls = '') => `<div class="l ${cls}"><span>${l}</span><span>${v}</span></div>`;
     [...document.querySelectorAll('#q-items .qitem')].forEach((r, i) => { const l = c.lines[i]; if (!l) return; r.querySelector('.u').textContent = `${eur(l.unitPrice)} /un.`; r.querySelector('.t').textContent = eur(l.net); r.querySelector('.t').title = l.disc ? `Antes do desconto: ${eur(l.gross)}` : ''; });
     $('#q-empty').hidden = n.items.length > 0;
-    $('#q-sum').innerHTML = `<div class="eyebrow">Cálculo</div>${L('Filamento', eur(c.material))}${c.purge ? L(`Purga de cor (${num(c.purgeG)} g)`, eur(c.purge)) : ''}${c.stockMat ? L('Materiais do stock', eur(c.stockMat)) : ''}${c.other ? L('Outros custos dos artigos', eur(c.other)) : ''}${L(`${num(c.grams)} g · ${hm(c.hours)} de máquina`, '', 'sub')}${L('Energia', eur(c.energy))}${L('Desgaste da máquina', eur(c.machine))}${L(`Mão de obra (${eur(c.rate)}/h)`, eur(c.labor))}${L('Margem p/ falhas', eur(c.failure))}${L('Extras', eur(c.extras))}<hr>${L('Custo total', eur(c.cost))}${L('Preço antes de descontos', eur(c.gross))}${c.discount ? L('Descontos', '−' + eur(c.discount), 'disc') : ''}${L('Valor sem IVA', eur(c.net))}${L('Lucro', eur(c.profit), c.profit < 0 ? 'neg' : 'sub')}${L(`IVA (${num(s.vat)}%)`, eur(c.vat))}<hr>${L('Total', eur(c.total), 'total')}${(() => { const ps = paySplit(n, c.total); return `<hr>${ps.pAdj > 0 ? L(`Na adjudicação (${pctTxt(ps.pAdj)})`, eur(ps.adj)) : ''}${ps.pEnt > 0 ? L(`Na entrega (${pctTxt(ps.pEnt)})`, eur(ps.ent)) : ''}`; })()}`;
+    $('#q-sum').innerHTML = `<div class="eyebrow">Cálculo</div>${L('Filamento', eur(c.material))}${c.purge ? L(`Purga de cor (${num(c.purgeG)} g)`, eur(c.purge)) : ''}${c.stockMat ? L('Materiais do stock', eur(c.stockMat)) : ''}${c.other ? L('Outros custos dos artigos', eur(c.other)) : ''}${L(`${num(c.grams)} g · ${hm(c.hours)} de máquina`, '', 'sub')}${L('Energia', eur(c.energy))}${L('Desgaste da máquina', eur(c.machine))}${L(`Mão de obra (${eur(c.rate)}/h)`, eur(c.labor))}${L('Margem p/ falhas', eur(c.failure))}${L('Extras', eur(c.extras))}<hr>${L('Custo total', eur(c.cost))}${c.urgency ? L(`Urgência (${num(c.urgPct, 1)}%)`, eur(c.urgency)) : ''}${c.shipping ? L('Portes de envio', eur(c.shipping)) : ''}${L(c.incl ? 'Preço com IVA, antes de descontos' : 'Preço antes de descontos', eur(c.gross))}${c.discount ? L('Descontos', '−' + eur(c.discount), 'disc') : ''}${L('Valor sem IVA', eur(c.net))}${L('Lucro', eur(c.profit), c.profit < 0 ? 'neg' : 'sub')}${Object.keys(c.vatBy).length ? Object.keys(c.vatBy).map(k => L(`IVA (${num(+k)}%)`, eur(c.vatBy[k]))).join('') : L('IVA', eur(0))}<hr>${L(c.incl || n.vat ? 'Total com IVA' : 'Total', eur(c.total), 'total')}${(() => { const ps = paySplit(n, c.total); return `<hr>${ps.pAdj > 0 ? L(`Na adjudicação (${pctTxt(ps.pAdj)})`, eur(ps.adj)) : ''}${ps.pEnt > 0 ? L(`Na entrega (${pctTxt(ps.pEnt)})`, eur(ps.ent)) : ''}`; })()}`;
     { const ps = paySplit(n, c.total); $('#q-ent').textContent = `${pctTxt(ps.pEnt)} · ${eur(ps.ent)}`; document.querySelectorAll('[data-act="pay-preset"]').forEach(b => b.setAttribute('aria-pressed', String(+b.dataset.v === ps.pAdj))); }
    },
    handler: async () => {
@@ -2806,8 +2840,8 @@ function quoteText(q){
   const lines = [`${s.company} — Orçamento ${q.number}`, `Data: ${fmtDate(q.date)} · Válido por ${q.validity} dias`, +q.deliveryDays ? `Prazo de entrega: ${q.deliveryDays} dias úteis após aceitação` : '',
     clientName(q) ? `Cliente: ${clientName(q)}${cl && cl.nif ? ` (NIF ${cl.nif})` : ''}` : '', '',
     ...(q.items || []).map((it, i) => { const l = c.lines[i]; return `• ${it.desc || 'Peça'} — ${it.qty} un. × ${eur(l.unitPrice)}${l.disc ? ` − ${num(it.disc, 1)}% desconto` : ''} = ${eur(l.net)}`; }),
-    c.extraLaborPrice ? `• Mão de obra adicional — ${eur(c.extraLaborPrice)}` : '', c.extras ? `• Extras — ${eur(c.extras)}` : '', '',
-    c.discount ? `Desconto total: ${eur(c.discount)}` : '', `Valor sem IVA: ${eur(c.net)}`, q.vat ? `IVA (${s.vat}%): ${eur(c.vat)}` : '', `Total: ${eur(c.total)}`, payText(paySplit(q, c.total)), q.notes ? '\n' + q.notes : ''];
+    ...quoteExtras(c).map(x => `• ${x.desc} — ${eur(x.net)}`), '',
+    ...quoteTotals(c, q).rows.filter(([k]) => k !== 'Subtotal').map(([k, v]) => `${k}: ${v}`), `${quoteTotals(c, q).label}: ${eur(c.total)}`, payText(paySplit(q, c.total)), q.notes ? '\n' + q.notes : ''];
   return lines.filter((l, i) => l !== '' || (i > 0 && lines[i - 1] !== '')).join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
@@ -2942,7 +2976,7 @@ document.addEventListener('click', async e => {
       case 'quote-part': { const p = find('parts'); if (!isArt(p)){ toast('No orçamento só entram artigos. Crie um artigo com esta peça.'); break; } quoteForm(null, {clientId:p.clientId || '', partIds:[p.id]}); break; }
       case 'art-from-part': { const pp = find('parts'); const same = S.parts.filter(a => isArt(a) && (a.comps || []).length === 1 && a.comps[0].partId === pp.id);
         if (same.length) toast(`Já existe o artigo "${same[0].name}" só com esta peça.`);
-        artigoForm({id:uid(), kind:'artigo', name:pp.name, ref:pp.ref || '', clientId:pp.clientId || '', comps:[{id:uid(), partId:pp.id, qty:1}], mats:[], steps:[], costs:[], fixedPrice:pp.price ?? null, notes:'', img:pp.img || '', thumb:''}, {asNew:true}); break; }
+        artigoForm({id:uid(), kind:'artigo', name:pp.name, ref:pp.ref || '', clientId:pp.clientId || '', comps:[{id:uid(), partId:pp.id, qty:1}], mats:[], steps:[], costs:[], vatRate:pp.vatRate ?? null, fixedPrice:pp.price ?? null, notes:'', img:pp.img || '', thumb:''}, {asNew:true}); break; }
       case 'rm-row': b.closest('.qitem, .item, .task-row').remove(); onInput && onInput(); break;
       case 'rm-srow': b.closest('.srow').remove(); onInput && onInput(); break;
       case 'add-srow': { const w = document.createElement('div'); w.innerHTML = stockEditor.row(b.dataset.px); $('#' + b.dataset.px + '-stock').append(w.firstElementChild); onInput && onInput(); break; }
